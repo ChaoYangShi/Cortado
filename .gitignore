@@ -1,0 +1,27 @@
+# Build directories
+build/
+cmake-build-*/
+
+# CMake generated artifacts
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Makefile
+
+# Compiled objects and libraries
+*.o
+*.a
+*.so
+*.dylib
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+.eggs/
+
+# Editor / OS
+.DS_Store
+*.swp
