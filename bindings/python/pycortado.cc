@@ -4,10 +4,15 @@
 #include <cortado/geometry/half_space.h>
 #include <cortado/geometry/polygon.h>
 #include <cortado/geometry/ray_caster.h>
+#include <cortado/mpc/ackermann_mpc.h>
 
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
 
 namespace py = pybind11;
 
@@ -16,6 +21,67 @@ namespace py = pybind11;
 
 namespace cortado {
 namespace {
+
+struct DynamicObstacle {
+  Vec2 position = Vec2::Zero();
+  Vec2 velocity = Vec2::Zero();
+  Vec2 size = Vec2::Ones();
+  std::string name;
+};
+
+struct DynamicObstaclePredictionOptions {
+  Scalar horizon = 7.0;
+  Scalar sample_dt = 0.1;
+  Scalar lookahead = 2.0;
+  Vec2 inflation = Vec2::Zero();
+};
+
+geometry::Polygon FootprintAt(const DynamicObstacle& obstacle, Scalar time) {
+  const Vec2 half_size = 0.5 * obstacle.size;
+  const Vec2 center = obstacle.position + obstacle.velocity * time;
+  return geometry::Polygon::Box(center - half_size, center + half_size);
+}
+
+std::vector<geometry::Polygon> PredictDynamicObstaclePolygons(
+    const std::vector<DynamicObstacle>& obstacles,
+    const DynamicObstaclePredictionOptions& options) {
+  if (options.sample_dt <= 0.0 || options.horizon < 0.0 ||
+      options.lookahead < 0.0) {
+    return {};
+  }
+
+  const Scalar horizon = std::min(options.horizon, options.lookahead);
+  const std::size_t sample_count =
+      static_cast<std::size_t>(std::floor(horizon / options.sample_dt)) + 1;
+
+  std::vector<geometry::Polygon> polygons;
+  polygons.reserve(obstacles.size() * sample_count);
+  for (const DynamicObstacle& obstacle : obstacles) {
+    for (std::size_t i = 0; i < sample_count; ++i) {
+      const Scalar t =
+          std::min(horizon, static_cast<Scalar>(i) * options.sample_dt);
+      const Vec2 half_size = 0.5 * obstacle.size + options.inflation;
+      const Vec2 center = obstacle.position + obstacle.velocity * t;
+      polygons.push_back(
+          geometry::Polygon::Box(center - half_size, center + half_size));
+    }
+  }
+  return polygons;
+}
+
+std::vector<geometry::Polygon> CurrentDynamicObstaclePolygons(
+    const std::vector<DynamicObstacle>& obstacles,
+    const Vec2& inflation = Vec2::Zero()) {
+  std::vector<geometry::Polygon> polygons;
+  polygons.reserve(obstacles.size());
+  for (const DynamicObstacle& obstacle : obstacles) {
+    const Vec2 half_size = 0.5 * obstacle.size + inflation;
+    const Vec2 center = obstacle.position;
+    polygons.push_back(
+        geometry::Polygon::Box(center - half_size, center + half_size));
+  }
+  return polygons;
+}
 
 void BindCore(py::module_& m) {
   py::enum_<SolveStatus>(m, "SolveStatus")
@@ -142,6 +208,28 @@ void BindGeometry(py::module_& m) {
            py::arg("options") = geometry::InflationOptions{})
       .def("separating_half_spaces", &geometry::RayCaster::separatingHalfSpaces,
            py::arg("seed"), py::arg("max_radius"));
+
+  py::class_<DynamicObstacle>(m, "DynamicObstacle")
+      .def(py::init<>())
+      .def_readwrite("position", &DynamicObstacle::position)
+      .def_readwrite("velocity", &DynamicObstacle::velocity)
+      .def_readwrite("size", &DynamicObstacle::size)
+      .def_readwrite("name", &DynamicObstacle::name)
+      .def("footprint", &FootprintAt, py::arg("time") = 0.0);
+
+  py::class_<DynamicObstaclePredictionOptions>(
+      m, "DynamicObstaclePredictionOptions")
+      .def(py::init<>())
+      .def_readwrite("horizon", &DynamicObstaclePredictionOptions::horizon)
+      .def_readwrite("sample_dt", &DynamicObstaclePredictionOptions::sample_dt)
+      .def_readwrite("lookahead", &DynamicObstaclePredictionOptions::lookahead)
+      .def_readwrite("inflation", &DynamicObstaclePredictionOptions::inflation);
+
+  m.def("predict_dynamic_obstacle_polygons", &PredictDynamicObstaclePolygons,
+        py::arg("obstacles"),
+        py::arg("options") = DynamicObstaclePredictionOptions{});
+  m.def("current_dynamic_obstacle_polygons", &CurrentDynamicObstaclePolygons,
+        py::arg("obstacles"), py::arg("inflation") = Vec2::Zero());
 }
 
 void BindGcs(py::module_& m) {
@@ -192,7 +280,10 @@ void BindGcs(py::module_& m) {
       .def(py::init<>())
       .def_readwrite("algorithm", &gcs::SearchOptions::algorithm)
       .def_readwrite("heuristic_weight", &gcs::SearchOptions::heuristic_weight)
-      .def_readwrite("edge_cost_weight", &gcs::SearchOptions::edge_cost_weight);
+      .def_readwrite("edge_cost_weight", &gcs::SearchOptions::edge_cost_weight)
+      .def_readwrite("forward_direction", &gcs::SearchOptions::forward_direction)
+      .def_readwrite("min_forward_progress",
+                     &gcs::SearchOptions::min_forward_progress);
 
   py::class_<gcs::TrajectoryOptions>(m, "TrajectoryOptions")
       .def(py::init<>())
@@ -203,7 +294,23 @@ void BindGcs(py::module_& m) {
                      &gcs::TrajectoryOptions::smoothness_weight)
       .def_readwrite("clearance_weight",
                      &gcs::TrajectoryOptions::clearance_weight)
-      .def_readwrite("max_step", &gcs::TrajectoryOptions::max_step);
+      .def_readwrite("max_step", &gcs::TrajectoryOptions::max_step)
+      .def_readwrite("forward_direction",
+                     &gcs::TrajectoryOptions::forward_direction)
+      .def_readwrite("min_forward_progress",
+                     &gcs::TrajectoryOptions::min_forward_progress)
+      .def_readwrite("enforce_initial_heading",
+                     &gcs::TrajectoryOptions::enforce_initial_heading)
+      .def_readwrite("initial_heading",
+                     &gcs::TrajectoryOptions::initial_heading)
+      .def_readwrite("initial_heading_tangent_length",
+                     &gcs::TrajectoryOptions::initial_heading_tangent_length)
+      .def_readwrite("enforce_final_heading",
+                     &gcs::TrajectoryOptions::enforce_final_heading)
+      .def_readwrite("final_heading",
+                     &gcs::TrajectoryOptions::final_heading)
+      .def_readwrite("final_heading_tangent_length",
+                     &gcs::TrajectoryOptions::final_heading_tangent_length);
 
   py::class_<gcs::PathResult>(m, "PathResult")
       .def_readwrite("status", &gcs::PathResult::status)
@@ -259,7 +366,8 @@ void BindGcs(py::module_& m) {
 void BindCbf(py::module_& m) {
   py::enum_<cbf::DynamicsModel>(m, "DynamicsModel")
       .value("SINGLE_INTEGRATOR_2D", cbf::DynamicsModel::kSingleIntegrator2D)
-      .value("DOUBLE_INTEGRATOR_2D", cbf::DynamicsModel::kDoubleIntegrator2D);
+      .value("DOUBLE_INTEGRATOR_2D", cbf::DynamicsModel::kDoubleIntegrator2D)
+      .value("ACKERMANN_KINEMATIC", cbf::DynamicsModel::kAckermannKinematic);
 
   py::class_<cbf::CbfConstraint>(m, "CbfConstraint")
       .def(py::init<>())
@@ -276,6 +384,15 @@ void BindCbf(py::module_& m) {
       .def_readwrite("velocity_gain", &cbf::CbfOptions::velocity_gain)
       .def_readwrite("max_velocity", &cbf::CbfOptions::max_velocity)
       .def_readwrite("max_control", &cbf::CbfOptions::max_control)
+      .def_readwrite("wheelbase", &cbf::CbfOptions::wheelbase)
+      .def_readwrite("min_speed", &cbf::CbfOptions::min_speed)
+      .def_readwrite("max_speed", &cbf::CbfOptions::max_speed)
+      .def_readwrite("max_acceleration", &cbf::CbfOptions::max_acceleration)
+      .def_readwrite("max_deceleration", &cbf::CbfOptions::max_deceleration)
+      .def_readwrite("max_steering", &cbf::CbfOptions::max_steering)
+      .def_readwrite("max_steering_rate", &cbf::CbfOptions::max_steering_rate)
+      .def_readwrite("ackermann_linearization_epsilon",
+                     &cbf::CbfOptions::ackermann_linearization_epsilon)
       .def_readwrite("epsilon", &cbf::CbfOptions::epsilon)
       .def_readwrite("projection_iterations",
                      &cbf::CbfOptions::projection_iterations);
@@ -285,12 +402,33 @@ void BindCbf(py::module_& m) {
       .def_readwrite("position", &cbf::RobotState::position)
       .def_readwrite("velocity", &cbf::RobotState::velocity);
 
+  py::class_<cbf::AckermannRobotState>(m, "AckermannRobotState")
+      .def(py::init<>())
+      .def_readwrite("x", &cbf::AckermannRobotState::x)
+      .def_readwrite("y", &cbf::AckermannRobotState::y)
+      .def_readwrite("heading", &cbf::AckermannRobotState::heading)
+      .def_readwrite("speed", &cbf::AckermannRobotState::speed)
+      .def_readwrite("steering", &cbf::AckermannRobotState::steering);
+
+  py::class_<cbf::AckermannControl>(m, "AckermannControl")
+      .def(py::init<>())
+      .def_readwrite("acceleration", &cbf::AckermannControl::acceleration)
+      .def_readwrite("steering_rate", &cbf::AckermannControl::steering_rate);
+
   py::class_<cbf::CbfResult>(m, "CbfResult")
       .def_readwrite("status", &cbf::CbfResult::status)
       .def_readwrite("control", &cbf::CbfResult::control)
       .def_readwrite("active_constraints",
                      &cbf::CbfResult::active_constraints)
       .def_readwrite("min_barrier_value", &cbf::CbfResult::min_barrier_value);
+
+  py::class_<cbf::AckermannCbfResult>(m, "AckermannCbfResult")
+      .def_readwrite("status", &cbf::AckermannCbfResult::status)
+      .def_readwrite("control", &cbf::AckermannCbfResult::control)
+      .def_readwrite("active_constraints",
+                     &cbf::AckermannCbfResult::active_constraints)
+      .def_readwrite("min_barrier_value",
+                     &cbf::AckermannCbfResult::min_barrier_value);
 
   py::class_<cbf::TrajectoryCommand>(m, "TrajectoryCommand")
       .def_readwrite("status", &cbf::TrajectoryCommand::status)
@@ -310,15 +448,92 @@ void BindCbf(py::module_& m) {
       .def("safe_region", &cbf::CbfFilter::safeRegion)
       .def("filter", &cbf::CbfFilter::filter, py::arg("state"),
            py::arg("nominal_control"))
+      .def("filter_ackermann", &cbf::CbfFilter::filterAckermann,
+           py::arg("state"), py::arg("nominal_control"))
       .def("filter_trajectory", &cbf::CbfFilter::filterTrajectory,
            py::arg("state"), py::arg("trajectory"), py::arg("time"))
       .def("barrier_value", &cbf::CbfFilter::barrierValue, py::arg("state"),
            py::arg("half_space"))
       .def("build_constraints", &cbf::CbfFilter::buildConstraints,
            py::arg("state"))
+      .def("build_ackermann_constraints",
+           &cbf::CbfFilter::buildAckermannConstraints, py::arg("state"),
+           py::arg("linearization_control") = cbf::AckermannControl{})
       .def("nominal_control_from_trajectory",
            &cbf::CbfFilter::nominalControlFromTrajectory, py::arg("state"),
-           py::arg("trajectory"), py::arg("time"));
+           py::arg("trajectory"), py::arg("time"))
+      .def("predict_ackermann", &cbf::CbfFilter::predictAckermann,
+           py::arg("state"), py::arg("control"));
+}
+
+void BindMpc(py::module_& m) {
+  py::class_<mpc::AckermannState>(m, "MpcAckermannState")
+      .def(py::init<>())
+      .def_readwrite("x", &mpc::AckermannState::x)
+      .def_readwrite("y", &mpc::AckermannState::y)
+      .def_readwrite("heading", &mpc::AckermannState::heading)
+      .def_readwrite("speed", &mpc::AckermannState::speed)
+      .def_readwrite("steering", &mpc::AckermannState::steering);
+
+  py::class_<mpc::AckermannControl>(m, "MpcAckermannControl")
+      .def(py::init<>())
+      .def_readwrite("acceleration", &mpc::AckermannControl::acceleration)
+      .def_readwrite("steering_rate", &mpc::AckermannControl::steering_rate);
+
+  py::class_<mpc::AckermannMpcOptions>(m, "AckermannMpcOptions")
+      .def(py::init<>())
+      .def_readwrite("dt", &mpc::AckermannMpcOptions::dt)
+      .def_readwrite("horizon_steps",
+                     &mpc::AckermannMpcOptions::horizon_steps)
+      .def_readwrite("wheelbase", &mpc::AckermannMpcOptions::wheelbase)
+      .def_readwrite("max_speed", &mpc::AckermannMpcOptions::max_speed)
+      .def_readwrite("min_speed", &mpc::AckermannMpcOptions::min_speed)
+      .def_readwrite("max_acceleration",
+                     &mpc::AckermannMpcOptions::max_acceleration)
+      .def_readwrite("max_deceleration",
+                     &mpc::AckermannMpcOptions::max_deceleration)
+      .def_readwrite("max_steering",
+                     &mpc::AckermannMpcOptions::max_steering)
+      .def_readwrite("max_steering_rate",
+                     &mpc::AckermannMpcOptions::max_steering_rate)
+      .def_readwrite("max_yaw_rate",
+                     &mpc::AckermannMpcOptions::max_yaw_rate)
+      .def_readwrite("position_gain",
+                     &mpc::AckermannMpcOptions::position_gain)
+      .def_readwrite("heading_gain",
+                     &mpc::AckermannMpcOptions::heading_gain)
+      .def_readwrite("speed_gain", &mpc::AckermannMpcOptions::speed_gain)
+      .def_readwrite("lookahead_time",
+                     &mpc::AckermannMpcOptions::lookahead_time)
+      .def_readwrite("reference_speed",
+                     &mpc::AckermannMpcOptions::reference_speed)
+      .def_readwrite("progress_direction_weight",
+                     &mpc::AckermannMpcOptions::progress_direction_weight)
+      .def_readwrite("forward_direction",
+                     &mpc::AckermannMpcOptions::forward_direction);
+
+  py::class_<mpc::AckermannTrajectory>(m, "AckermannTrajectory")
+      .def_readwrite("states", &mpc::AckermannTrajectory::states)
+      .def_readwrite("controls", &mpc::AckermannTrajectory::controls)
+      .def_readwrite("time", &mpc::AckermannTrajectory::time);
+
+  py::class_<mpc::AckermannMpcResult>(m, "AckermannMpcResult")
+      .def_readwrite("status", &mpc::AckermannMpcResult::status)
+      .def_readwrite("trajectory", &mpc::AckermannMpcResult::trajectory)
+      .def_readwrite("tracking_error", &mpc::AckermannMpcResult::tracking_error);
+
+  py::class_<mpc::AckermannMpc>(m, "AckermannMpc")
+      .def(py::init<mpc::AckermannMpcOptions>(),
+           py::arg("options") = mpc::AckermannMpcOptions{})
+      .def("set_options", &mpc::AckermannMpc::setOptions)
+      .def_property_readonly("options", &mpc::AckermannMpc::options)
+      .def("solve", &mpc::AckermannMpc::solve, py::arg("initial_state"),
+           py::arg("reference"))
+      .def("step", &mpc::AckermannMpc::step, py::arg("state"),
+           py::arg("control"));
+
+  m.def("normalize_angle", &mpc::normalizeAngle, py::arg("angle"));
+  m.def("ackermann_position", &mpc::position, py::arg("state"));
 }
 
 }  // namespace
@@ -331,6 +546,7 @@ PYBIND11_MODULE(pycortado, m) {
   cortado::BindGeometry(m);
   cortado::BindGcs(m);
   cortado::BindCbf(m);
+  cortado::BindMpc(m);
 }
 
 #undef CORTADO_RW
