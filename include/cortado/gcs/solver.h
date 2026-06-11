@@ -17,6 +17,8 @@ struct SearchOptions {
   SearchAlgorithm algorithm = SearchAlgorithm::kAStar;
   Scalar heuristic_weight = 1.0;
   Scalar edge_cost_weight = 1.0;
+  Vec2 forward_direction = Vec2::Zero();
+  Scalar min_forward_progress = 0.0;
 };
 
 struct TrajectoryOptions {
@@ -25,6 +27,14 @@ struct TrajectoryOptions {
   Scalar smoothness_weight = 1.0;
   Scalar clearance_weight = 0.0;
   Scalar max_step = kInfinity;
+  Vec2 forward_direction = Vec2::Zero();
+  Scalar min_forward_progress = 0.0;
+  bool enforce_initial_heading = false;
+  Scalar initial_heading = 0.0;
+  Scalar initial_heading_tangent_length = 0.0;
+  bool enforce_final_heading = false;
+  Scalar final_heading = 0.0;
+  Scalar final_heading_tangent_length = 0.0;
 };
 
 struct PathResult {
