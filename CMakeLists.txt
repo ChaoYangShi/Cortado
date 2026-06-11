@@ -15,6 +15,7 @@ add_library(cortado
   src/gcs/graph.cc
   src/gcs/solver.cc
   src/cbf/cbf_filter.cc
+  src/mpc/ackermann_mpc.cc
 )
 
 set_target_properties(cortado PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -28,3 +29,13 @@ target_include_directories(cortado
 target_link_libraries(cortado PUBLIC Eigen3::Eigen)
 
 add_subdirectory(bindings/python)
+
+enable_testing()
+
+add_executable(cortado_tests
+  tests/test_gcs_solver.cc
+  tests/test_geometry.cc
+)
+target_link_libraries(cortado_tests PRIVATE cortado)
+target_compile_features(cortado_tests PRIVATE cxx_std_17)
+add_test(NAME cortado_tests COMMAND cortado_tests)
