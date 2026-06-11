@@ -6,6 +6,8 @@ import os
 import sys
 from pathlib import Path
 
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
+
 import matplotlib
 
 matplotlib.use("Agg")
@@ -21,7 +23,7 @@ def _load_pycortado():
         repo / "build" / "bindings" / "python",
         Path("/tmp/cortado-build") / "bindings" / "python",
     ]
-    for candidate in candidates:
+    for candidate in reversed(candidates):
         if candidate and candidate.exists():
             sys.path.insert(0, str(candidate))
     import pycortado as cortado
