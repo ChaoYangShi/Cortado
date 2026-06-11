@@ -13,7 +13,8 @@ namespace cortado::cbf {
 
 enum class DynamicsModel {
   kSingleIntegrator2D,
-  kDoubleIntegrator2D
+  kDoubleIntegrator2D,
+  kAckermannKinematic
 };
 
 // Linear control constraint in the form a.dot(u) <= b.
@@ -31,6 +32,14 @@ struct CbfOptions {
   Scalar velocity_gain = 2.0;
   Scalar max_velocity = kInfinity;
   Scalar max_control = kInfinity;
+  Scalar wheelbase = 2.7;
+  Scalar min_speed = 0.0;
+  Scalar max_speed = kInfinity;
+  Scalar max_acceleration = 3.0;
+  Scalar max_deceleration = 5.0;
+  Scalar max_steering = 0.55;
+  Scalar max_steering_rate = 0.6;
+  Scalar ackermann_linearization_epsilon = 1.0e-4;
   Scalar epsilon = kEpsilon;
   std::size_t projection_iterations = 16;
 };
@@ -40,9 +49,29 @@ struct RobotState {
   Vec2 velocity = Vec2::Zero();
 };
 
+struct AckermannRobotState {
+  Scalar x = 0.0;
+  Scalar y = 0.0;
+  Scalar heading = 0.0;
+  Scalar speed = 0.0;
+  Scalar steering = 0.0;
+};
+
+struct AckermannControl {
+  Scalar acceleration = 0.0;
+  Scalar steering_rate = 0.0;
+};
+
 struct CbfResult {
   SolveStatus status = SolveStatus::kUnknown;
   Vec2 control = Vec2::Zero();
+  std::vector<CbfConstraint> active_constraints;
+  Scalar min_barrier_value = kInfinity;
+};
+
+struct AckermannCbfResult {
+  SolveStatus status = SolveStatus::kUnknown;
+  AckermannControl control;
   std::vector<CbfConstraint> active_constraints;
   Scalar min_barrier_value = kInfinity;
 };
@@ -70,6 +99,9 @@ class CbfFilter {
   const std::optional<geometry::Polygon>& safeRegion() const;
 
   CbfResult filter(const RobotState& state, const Vec2& nominal_control) const;
+  AckermannCbfResult filterAckermann(
+      const AckermannRobotState& state,
+      const AckermannControl& nominal_control) const;
   CbfResult filterTrajectory(const RobotState& state,
                              const gcs::Trajectory& trajectory,
                              Scalar time) const;
@@ -77,10 +109,16 @@ class CbfFilter {
   Scalar barrierValue(const RobotState& state,
                       const geometry::HalfSpace& half_space) const;
   std::vector<CbfConstraint> buildConstraints(const RobotState& state) const;
+  std::vector<CbfConstraint> buildAckermannConstraints(
+      const AckermannRobotState& state,
+      const AckermannControl& linearization_control = AckermannControl{}) const;
   TrajectoryCommand nominalControlFromTrajectory(
       const RobotState& state,
       const gcs::Trajectory& trajectory,
       Scalar time) const;
+  AckermannRobotState predictAckermann(
+      const AckermannRobotState& state,
+      const AckermannControl& control) const;
 
  private:
   CbfOptions options_;
