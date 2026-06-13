@@ -254,6 +254,51 @@ void TestKinematicWarmStartFollowsCommand() {
   Expect(forward, "decelerating warm-start never reverses along the lane");
 }
 
+// Rolling warm-start must reproduce the previous plan at the overlapping sample
+// points without drift, and extend the tail kinematically as the window rolls.
+void TestRollingWarmStartNoDrift() {
+  // Previous frame plan: constant 2 m/s along x at y=1, stamped every 0.5 s.
+  cortado::gcs::Trajectory prev;
+  for (int k = 0; k <= 6; ++k) {
+    const Scalar t = 0.5 * k;
+    prev.points.push_back(Vec2(2.0 * t, 1.0));
+    prev.time.push_back(t);
+  }
+
+  // Roll forward by 0.5 s; resample at the same 0.5 s cadence.
+  const cortado::st::EgoPrediction ws =
+      cortado::st::WarmStartFromTrajectory(prev, 0.5, 3.0, 0.5);
+  Expect(ws.isValid(), "warm-start prediction is valid");
+
+  // Inside the overlap (t in [0.5, 3.0]) the warm-start reproduces the previous
+  // trajectory exactly -- no interpolation drift.
+  bool exact = true;
+  for (std::size_t i = 0; i < ws.times.size(); ++i) {
+    const Scalar t = ws.times[i];
+    if (t <= 3.0 + 1.0e-9) {
+      if (!Near(ws.positions[i].x(), 2.0 * t, 1.0e-9) ||
+          !Near(ws.positions[i].y(), 1.0, 1.0e-9)) {
+        exact = false;
+      }
+    }
+  }
+  Expect(exact, "warm-start reproduces the previous plan without drift");
+
+  // The tail beyond the previous horizon (t=3.5) extends at the terminal 2 m/s.
+  const Scalar t_end = ws.times.back();
+  Expect(t_end > 3.0 + 1.0e-9, "warm-start window rolls past the old horizon");
+  Expect(Near(ws.positions.back().x(), 2.0 * t_end, 1.0e-6),
+         "warm-start tail extends at the terminal velocity");
+
+  // A degenerate single-point history cannot define a velocity: signal cold
+  // start by returning an invalid prediction.
+  cortado::gcs::Trajectory tiny;
+  tiny.points.push_back(Vec2(0.0, 0.0));
+  tiny.time.push_back(0.0);
+  Expect(!cortado::st::WarmStartFromTrajectory(tiny, 0.0, 3.0, 0.5).isValid(),
+         "single-point history yields an invalid (cold-start) prediction");
+}
+
 }  // namespace
 
 int main() {
@@ -263,6 +308,7 @@ int main() {
   TestSpacetimePlannerEndToEnd();
   TestCbfSpacetimeWallSlides();
   TestKinematicWarmStartFollowsCommand();
+  TestRollingWarmStartNoDrift();
   if (failures != 0) {
     std::cerr << failures << " test expectation(s) failed\n";
     return EXIT_FAILURE;
