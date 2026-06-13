@@ -7,6 +7,7 @@
 #include <cortado/geometry/polygon.h>
 #include <cortado/cbf/cbf_filter.h>
 #include <cortado/st/corridor_builder.h>
+#include <cortado/st/ego_predictor.h>
 #include <cortado/st/relative_transform.h>
 #include <cortado/st/spacetime_planner.h>
 #include <cortado/st/spacetime_region.h>
@@ -201,6 +202,58 @@ void TestCbfSpacetimeWallSlides() {
          "once the wall slides past, the same control is admitted");
 }
 
+// The kinematic warm-start must realize the upper-layer command: integrate the
+// longitudinal profile while transitioning laterally toward the commanded
+// target lane, so the seed lands in the commanded homotopy class.
+void TestKinematicWarmStartFollowsCommand() {
+  cortado::st::EgoPredictionOptions opts;
+  opts.start_position = Vec2(1.0, 1.8);   // Low lane.
+  opts.travel_direction = Vec2(1.0, 0.0);
+  opts.initial_speed = 2.4;
+  opts.horizon = 7.0;
+  opts.dt = 0.25;
+  opts.command.target_lateral = 5.4;      // Upper layer: pass via high lane.
+  opts.command.lateral_transition_time = 2.0;
+
+  const cortado::st::EgoPrediction pred = cortado::st::PredictEgoKinematic(opts);
+  Expect(pred.isValid(), "kinematic warm-start is valid");
+
+  // Starts in the low lane, ends committed to the commanded high lane.
+  Expect(Near(pred.positions.front().y(), 1.8, 1.0e-9),
+         "warm-start begins in the start lane");
+  Expect(Near(pred.positions.back().y(), 5.4, 1.0e-6),
+         "warm-start commits to the commanded target lane");
+
+  // Lateral transition is monotonic (smoothstep never overshoots/reverses).
+  bool lateral_monotonic = true;
+  for (std::size_t i = 1; i < pred.positions.size(); ++i) {
+    if (pred.positions[i].y() + 1.0e-9 < pred.positions[i - 1].y()) {
+      lateral_monotonic = false;
+    }
+  }
+  Expect(lateral_monotonic, "lateral lane transition is monotonic");
+
+  // Longitudinal motion advances at constant speed (no accel command).
+  const Scalar last_dx =
+      pred.positions.back().x() -
+      pred.positions[pred.positions.size() - 2].x();
+  Expect(Near(last_dx / opts.dt, 2.4, 1.0e-6),
+         "longitudinal speed holds at the cruise speed");
+
+  // A uniform deceleration must not creep backward along the lane.
+  cortado::st::EgoPredictionOptions decel = opts;
+  decel.longitudinal_acceleration = -2.0;
+  const cortado::st::EgoPrediction braked =
+      cortado::st::PredictEgoKinematic(decel);
+  bool forward = true;
+  for (std::size_t i = 1; i < braked.positions.size(); ++i) {
+    if (braked.positions[i].x() + 1.0e-9 < braked.positions[i - 1].x()) {
+      forward = false;
+    }
+  }
+  Expect(forward, "decelerating warm-start never reverses along the lane");
+}
+
 }  // namespace
 
 int main() {
@@ -209,6 +262,7 @@ int main() {
   TestTimeAllocationWaitBehavior();
   TestSpacetimePlannerEndToEnd();
   TestCbfSpacetimeWallSlides();
+  TestKinematicWarmStartFollowsCommand();
   if (failures != 0) {
     std::cerr << failures << " test expectation(s) failed\n";
     return EXIT_FAILURE;
