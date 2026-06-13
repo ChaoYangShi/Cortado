@@ -21,6 +21,7 @@ add_library(cortado
   src/st/corridor_builder.cc
   src/st/time_allocation.cc
   src/st/spacetime_planner.cc
+  src/st/ego_predictor.cc
 )
 
 set_target_properties(cortado PROPERTIES POSITION_INDEPENDENT_CODE ON)

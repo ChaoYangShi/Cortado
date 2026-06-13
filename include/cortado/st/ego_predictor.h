@@ -1,0 +1,54 @@
+#pragma once
+
+#include <vector>
+
+#include <cortado/core/types.h>
+#include <cortado/st/corridor_builder.h>
+
+namespace cortado::st {
+
+// Topological command handed down by the upper behavior-planning layer. The
+// algorithm layer does NOT decide whether to overtake or follow -- it receives
+// an intent (e.g. "change to the left lane and pass") and realizes it. See
+// 算法架构.md section 1.
+struct ManeuverCommand {
+  // Lateral coordinate of the target lane center the maneuver commits to. For a
+  // lane-keep this equals the current lateral position; for an overtake it is
+  // the passing lane center.
+  Scalar target_lateral = 0.0;
+  // Nominal duration over which the lateral transition to the target lane is
+  // sketched in the warm-start. This is only an initial guess -- the actual
+  // lane-change timing emerges from the GCS time allocation downstream, not
+  // from any rule here.
+  Scalar lateral_transition_time = 2.0;
+};
+
+// Configuration for the kinematic warm-start predictor. The warm-start is a
+// constant / uniform-acceleration forward integration (cold start), biased
+// toward the commanded target lane so the seed lands in the correct homotopy
+// class. No obstacle sensing, no following/yielding decision -- those belong to
+// the upper layer and to the GCS search respectively.
+struct EgoPredictionOptions {
+  Vec2 start_position = Vec2::Zero();      // Ego position at t0.
+  Vec2 travel_direction = Vec2::UnitX();   // Lane heading (normalized inside).
+  Scalar initial_speed = 0.0;              // Longitudinal speed at t0.
+  Scalar longitudinal_acceleration = 0.0;  // Uniform accel along the lane.
+  Scalar t0 = 0.0;                         // Absolute reference time.
+  Scalar horizon = 7.0;                    // Prediction window (seconds).
+  Scalar dt = 0.25;                        // Sampling step.
+
+  ManeuverCommand command;                 // Upper-layer topological intent.
+};
+
+// Build an ego warm-start that realizes the upper layer's topological command.
+// Longitudinally the ego integrates a constant / uniform-acceleration profile
+// along `travel_direction`; laterally it transitions smoothly (smoothstep) from
+// its start offset to the commanded target lane over lateral_transition_time.
+// Because the seed is biased toward the target lane from the outset, the
+// per-slice convex inflation lands in the commanded homotopy class (e.g. the
+// passing lane) rather than colliding with a slower leader. The precise timing
+// of the maneuver -- decelerate-and-wait versus accelerate-and-merge -- is left
+// to emerge from the spacetime GCS time allocation, not decided here.
+EgoPrediction PredictEgoKinematic(const EgoPredictionOptions& options);
+
+}  // namespace cortado::st
