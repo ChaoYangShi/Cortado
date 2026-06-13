@@ -133,11 +133,22 @@ SpacetimePlanResult SpacetimePlanner::plan(
     return result;
   }
 
-  // 2. Build the ST-GCS tube graph from the prism regions.
+  // 2. Build the ST-GCS tube graph from the prism regions. Anchor each node's
+  // representative on the ego warm-start seed (clamped into the region), not the
+  // bare spatial centroid: a wide corridor's centroid drifts to the geometric
+  // middle and discards the upper-layer maneuver intent (e.g. the merge target
+  // lane), whereas the seed carries it. Falls back to the centroid pre-seed.
   gcs::Graph graph;
   for (const SpacetimeRegion& region : result.corridor.regions) {
-    graph.addSpacetimeNode(region.spatial, region.t_min, region.t_max,
-                           region.spatial.centroid());
+    const gcs::NodeId id = graph.addSpacetimeNode(
+        region.spatial, region.t_min, region.t_max, region.spatial.centroid());
+    if (region.has_seed) {
+      // Set the seed anchor directly: addNode treats a zero-vector
+      // representative as "unset" and falls back to the centroid, but the start
+      // region's seed IS the relative origin (0,0), so it would wrongly revert.
+      graph.node(id).representative =
+          ClosestPointInConvexPolygon(region.spatial, region.seed);
+    }
   }
   graph.connectSpacetimeRegions(options_.min_overlap_area);
 
@@ -193,18 +204,20 @@ SpacetimePlanResult SpacetimePlanner::plan(
   for (std::size_t k = 0; k + 1 < node_count; ++k) {
     const gcs::Node& src = graph.node(path.nodes[k]);
     const gcs::Node& dst = graph.node(path.nodes[k + 1]);
-    const Vec2& prev_anchor = relative_waypoints.back();
     const Vec2 next_anchor = dst.representative;
 
+    // Anchor the door waypoint on the next region's seed (the warm-start
+    // driving line, which carries the upper-layer maneuver intent), clamped
+    // into the transition region so it stays feasible inside both prisms.
+    // Projecting the bare door centroid instead would collapse the waypoint to
+    // the corridor's geometric middle and discard a lateral maneuver such as a
+    // merge -- the seed is strictly more coherent than any centroid here.
     Vec2 waypoint = next_anchor;
     if (k < path.edges.size()) {
       const gcs::Edge& edge = graph.edge(path.edges[k]);
       if (edge.transition_region && edge.transition_region->isValid()) {
-        const Vec2 centroid = edge.transition_region->centroid();
-        const Vec2 on_corridor =
-            ClosestPointOnSegment(centroid, prev_anchor, next_anchor);
         waypoint =
-            ClosestPointInConvexPolygon(*edge.transition_region, on_corridor);
+            ClosestPointInConvexPolygon(*edge.transition_region, next_anchor);
       }
     }
     relative_waypoints.push_back(waypoint);
