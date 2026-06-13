@@ -16,6 +16,11 @@ add_library(cortado
   src/gcs/solver.cc
   src/cbf/cbf_filter.cc
   src/mpc/ackermann_mpc.cc
+  src/st/relative_transform.cc
+  src/st/spacetime_region.cc
+  src/st/corridor_builder.cc
+  src/st/time_allocation.cc
+  src/st/spacetime_planner.cc
 )
 
 set_target_properties(cortado PROPERTIES POSITION_INDEPENDENT_CODE ON)
