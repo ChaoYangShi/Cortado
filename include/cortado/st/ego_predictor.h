@@ -3,6 +3,7 @@
 #include <vector>
 
 #include <cortado/core/types.h>
+#include <cortado/gcs/solver.h>
 #include <cortado/st/corridor_builder.h>
 
 namespace cortado::st {
@@ -50,5 +51,23 @@ struct EgoPredictionOptions {
 // of the maneuver -- decelerate-and-wait versus accelerate-and-merge -- is left
 // to emerge from the spacetime GCS time allocation, not decided here.
 EgoPrediction PredictEgoKinematic(const EgoPredictionOptions& options);
+
+// Rolling warm-start: reuse the previous frame's planned reference trajectory
+// as this frame's ego prediction origin (算法架构.md section 1, steady state).
+// The previous plan (absolute positions with physical time stamps) is resampled
+// at this frame's slice times t0 + k*dt; samples inside the previous trajectory
+// span are interpolated -- and reproduced exactly at the prior sample points, so
+// no drift accumulates across frames (the engineering pitfall called out in the
+// architecture notes) -- while the tail beyond the previous horizon is extended
+// kinematically from the trajectory's terminal velocity, keeping the prediction
+// window a full `horizon` long as it rolls forward.
+//
+// Returns an empty (invalid) prediction when the previous trajectory is too
+// short to define a velocity; callers should then fall back to the cold-start
+// PredictEgoKinematic.
+EgoPrediction WarmStartFromTrajectory(const gcs::Trajectory& previous,
+                                      Scalar t0,
+                                      Scalar horizon,
+                                      Scalar dt);
 
 }  // namespace cortado::st

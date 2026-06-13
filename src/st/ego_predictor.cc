@@ -75,4 +75,62 @@ EgoPrediction PredictEgoKinematic(const EgoPredictionOptions& options) {
   return prediction;
 }
 
+EgoPrediction WarmStartFromTrajectory(const gcs::Trajectory& previous,
+                                      Scalar t0,
+                                      Scalar horizon,
+                                      Scalar dt) {
+  EgoPrediction prediction;
+  const Scalar eps = kEpsilon;
+  const std::vector<Vec2>& pts = previous.points;
+  const std::vector<Scalar>& tms = previous.time;
+
+  // Need at least two stamped points to define a terminal velocity for the
+  // kinematic tail extension; otherwise signal the caller to cold-start.
+  if (pts.size() < 2 || pts.size() != tms.size() || horizon < 0.0 || dt <= 0.0) {
+    return prediction;
+  }
+  for (std::size_t i = 0; i < pts.size(); ++i) {
+    if (!pts[i].allFinite() || !std::isfinite(tms[i]) ||
+        (i > 0 && tms[i] + eps < tms[i - 1])) {
+      return prediction;
+    }
+  }
+
+  // Terminal velocity from the last finite-duration segment, for extrapolating
+  // the tail beyond the previous horizon.
+  const std::size_t n = pts.size();
+  const Scalar tail_span = std::max(tms[n - 1] - tms[n - 2], eps);
+  const Vec2 tail_velocity = (pts[n - 1] - pts[n - 2]) / tail_span;
+
+  const std::size_t steps =
+      static_cast<std::size_t>(std::floor(horizon / dt)) + 1;
+  prediction.positions.reserve(steps);
+  prediction.times.reserve(steps);
+
+  for (std::size_t i = 0; i < steps; ++i) {
+    const Scalar t = t0 + std::min(horizon, static_cast<Scalar>(i) * dt);
+    Vec2 position;
+    if (t <= tms.front()) {
+      position = pts.front();
+    } else if (t >= tms.back()) {
+      // Roll past the previous horizon: extend at the terminal velocity.
+      position = pts.back() + tail_velocity * (t - tms.back());
+    } else {
+      // Interpolate by absolute time -- exact at the previous sample points, so
+      // the overlap region is reproduced without drift.
+      std::size_t j = 1;
+      while (j < tms.size() && t > tms[j]) {
+        ++j;
+      }
+      const Scalar span = std::max(tms[j] - tms[j - 1], eps);
+      const Scalar ratio = (t - tms[j - 1]) / span;
+      position = pts[j - 1] + ratio * (pts[j] - pts[j - 1]);
+    }
+    prediction.positions.push_back(position);
+    prediction.times.push_back(t);
+  }
+
+  return prediction;
+}
+
 }  // namespace cortado::st
