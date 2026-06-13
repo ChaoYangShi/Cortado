@@ -90,11 +90,19 @@ def build_scene():
         _make_obstacle("passing_car", [11.2, LANE_HIGH_Y], [0.95, 0.0], [1.35, 0.75]),
     ]
 
-    # 匀速前向积分作为 Ego 预测热启动（冷启动也是这个形式）。
-    ego = c.EgoPrediction()
-    ts = np.arange(0.0, PREDICTION_HORIZON + 1e-9, 0.25)
-    ego.positions = [EGO_START + np.array([CRUISE_SPEED * t, 0.0]) for t in ts]
-    ego.times = [float(t) for t in ts]
+    # 运动学温启动（冷启动）：上层行为规划已下达拓扑指令"向高车道变道超车"。
+    # 算法层无条件实现该指令——纵向匀速前向积分，横向朝目标车道平滑过渡。
+    # seed 因此偏向高车道、落在"超车"同伦类，走廊随之建在超车通道里；
+    # "减速等待 vs 加速直接变道"的时机由下游 GCS 柔性时间配给自然涌现。
+    ego_opts = c.EgoPredictionOptions()
+    ego_opts.start_position = EGO_START
+    ego_opts.travel_direction = np.array([1.0, 0.0])
+    ego_opts.initial_speed = CRUISE_SPEED
+    ego_opts.horizon = PREDICTION_HORIZON
+    ego_opts.dt = 0.25
+    ego_opts.command.target_lateral = LANE_HIGH_Y  # 上层决策：经高车道超车
+    ego_opts.command.lateral_transition_time = 2.5
+    ego = c.predict_ego_kinematic(ego_opts)
 
     domain = c.Polygon.box(
         np.array([ROAD_X_MIN, ROAD_Y_MIN]), np.array([ROAD_X_MAX, ROAD_Y_MAX])
