@@ -289,7 +289,8 @@ CorridorResult CorridorBuilder::build(
     const Scalar region_t_min = std::max(options_.t0, t - half_dt);
     const Scalar region_t_max =
         std::min(options_.t0 + options_.horizon, t + half_dt);
-    result.regions.emplace_back(inflation.region, region_t_min, region_t_max);
+    result.regions.emplace_back(inflation.region, region_t_min, region_t_max,
+                                ego_seed);
     result.slice_times.push_back(t);
   }
 
