@@ -35,8 +35,12 @@ struct RayCasterOptions {
 };
 
 struct InflationOptions {
+  // Ray-fan Fast-IRIS: cast `num_rays` rays from the seed; each obstacle hit
+  // within `max_radius` becomes one separating half-space. The inflation is a
+  // single pass (seed and obstacles are fixed), so `max_iterations` and
+  // `min_area_growth` are retained only for API compatibility and are unused.
   std::size_t max_iterations = 32;
-  std::size_t num_rays = 128;
+  std::size_t num_rays = 36;
   Scalar max_radius = 50.0;
   Scalar min_area_growth = 1.0e-4;
   Scalar epsilon = kEpsilon;

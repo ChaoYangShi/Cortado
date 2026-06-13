@@ -183,30 +183,44 @@ InflationResult RayCaster::inflateConvexRegion(const Vec2& seed,
     return result;
   }
 
-  result.region = domain;
-  Scalar previous_area = result.region.area();
-  for (std::size_t iteration = 0; iteration < options.max_iterations; ++iteration) {
-    const std::vector<HalfSpace> half_spaces =
-        separatingHalfSpaces(seed, options.max_radius);
-    Polygon candidate = Polygon::FromHalfSpaces(half_spaces, domain);
-    if (!candidate.isValid(options.epsilon) || !candidate.contains(seed, options.epsilon)) {
-      result.status = SolveStatus::kFailure;
-      return result;
-    }
+  // Fast-IRIS via ray casting. Instead of growing a maximal ellipsoid (the
+  // classic IRIS inner loop, which is expensive), fire a uniform fan of rays
+  // from the seed. Every ray that strikes an obstacle within max_radius
+  // contributes one separating half-space: the plane normal to that ray at the
+  // hit point. The ray direction is the outward normal, so the seed always lands
+  // strictly on the feasible side (direction.dot(seed) = direction.dot(hit) -
+  // distance < offset). Intersecting these planes with the drivable domain
+  // yields a convex free-space polygon that can be consumed directly as the
+  // half-space description for the downstream Eigen-based solve -- no ellipsoid.
+  const std::size_t ray_count = std::max<std::size_t>(1, options.num_rays);
+  const Scalar two_pi = 2.0 * std::acos(static_cast<Scalar>(-1.0));
+  std::vector<HalfSpace> half_spaces;
+  half_spaces.reserve(ray_count);
+  for (std::size_t i = 0; i < ray_count; ++i) {
+    const Scalar angle = two_pi * static_cast<Scalar>(i) / static_cast<Scalar>(ray_count);
+    const Vec2 direction(std::cos(angle), std::sin(angle));
 
-    result.separating_half_spaces = half_spaces;
-    result.region = candidate;
-    result.iterations = iteration + 1;
-
-    const Scalar area = result.region.area();
-    if (std::abs(area - previous_area) <= options.min_area_growth) {
-      result.status = SolveStatus::kSuccess;
-      return result;
+    Ray ray;
+    ray.origin = seed;
+    ray.direction = direction;
+    const std::optional<RayHit> hit = cast(ray);
+    if (!hit || !hit->hit || hit->distance > options.max_radius + options.epsilon) {
+      continue;
     }
-    previous_area = area;
+    half_spaces.push_back(HalfSpace::FromPointNormal(hit->point, direction));
   }
 
-  result.status = SolveStatus::kMaxIterations;
+  Polygon region = Polygon::FromHalfSpaces(half_spaces, domain);
+  if (!region.isValid(options.epsilon) ||
+      !region.contains(seed, options.epsilon)) {
+    result.status = SolveStatus::kFailure;
+    return result;
+  }
+
+  result.region = std::move(region);
+  result.separating_half_spaces = std::move(half_spaces);
+  result.iterations = 1;
+  result.status = SolveStatus::kSuccess;
   return result;
 }
 
