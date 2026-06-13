@@ -6,6 +6,7 @@
 #include <cortado/geometry/ray_caster.h>
 #include <cortado/mpc/ackermann_mpc.h>
 #include <cortado/st/corridor_builder.h>
+#include <cortado/st/ego_predictor.h>
 #include <cortado/st/relative_transform.h>
 #include <cortado/st/spacetime_planner.h>
 #include <cortado/st/spacetime_region.h>
@@ -591,6 +592,24 @@ void BindSt(py::module_& m) {
       .CORTADO_RW(st::EgoPrediction, positions)
       .CORTADO_RW(st::EgoPrediction, times)
       .def("position_at", &st::EgoPrediction::positionAt, py::arg("t"));
+
+  py::class_<st::ManeuverCommand>(m, "ManeuverCommand")
+      .def(py::init<>())
+      .CORTADO_RW(st::ManeuverCommand, target_lateral)
+      .CORTADO_RW(st::ManeuverCommand, lateral_transition_time);
+
+  py::class_<st::EgoPredictionOptions>(m, "EgoPredictionOptions")
+      .def(py::init<>())
+      .CORTADO_RW(st::EgoPredictionOptions, start_position)
+      .CORTADO_RW(st::EgoPredictionOptions, travel_direction)
+      .CORTADO_RW(st::EgoPredictionOptions, initial_speed)
+      .CORTADO_RW(st::EgoPredictionOptions, longitudinal_acceleration)
+      .CORTADO_RW(st::EgoPredictionOptions, t0)
+      .CORTADO_RW(st::EgoPredictionOptions, horizon)
+      .CORTADO_RW(st::EgoPredictionOptions, dt)
+      .CORTADO_RW(st::EgoPredictionOptions, command);
+
+  m.def("predict_ego_kinematic", &st::PredictEgoKinematic, py::arg("options"));
 
   py::class_<st::DynamicObstacle>(m, "StDynamicObstacle")
       .def(py::init<>())
