@@ -19,8 +19,18 @@ struct SpacetimeRegion {
   Scalar t_min = 0.0;
   Scalar t_max = 0.0;
 
+  // Ego warm-start seed for this slice, in the relative frame. This is the
+  // point the per-slice inflation grew around, so it encodes the upper-layer
+  // maneuver intent (e.g. the merge target lane) -- unlike the bare spatial
+  // centroid, which drifts to the geometric middle of a wide corridor and
+  // discards that intent. The planner anchors the reference waypoint here.
+  Vec2 seed = Vec2::Zero();
+  bool has_seed = false;
+
   SpacetimeRegion() = default;
   SpacetimeRegion(geometry::Polygon spatial_in, Scalar t_min_in, Scalar t_max_in);
+  SpacetimeRegion(geometry::Polygon spatial_in, Scalar t_min_in, Scalar t_max_in,
+                  const Vec2& seed_in);
 
   Scalar duration() const;
   bool isValid(Scalar eps = kEpsilon) const;

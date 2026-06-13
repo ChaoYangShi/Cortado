@@ -14,6 +14,16 @@ SpacetimeRegion::SpacetimeRegion(geometry::Polygon spatial_in,
       t_min(std::min(t_min_in, t_max_in)),
       t_max(std::max(t_min_in, t_max_in)) {}
 
+SpacetimeRegion::SpacetimeRegion(geometry::Polygon spatial_in,
+                                 Scalar t_min_in,
+                                 Scalar t_max_in,
+                                 const Vec2& seed_in)
+    : spatial(std::move(spatial_in)),
+      t_min(std::min(t_min_in, t_max_in)),
+      t_max(std::max(t_min_in, t_max_in)),
+      seed(seed_in),
+      has_seed(true) {}
+
 Scalar SpacetimeRegion::duration() const {
   return t_max - t_min;
 }
