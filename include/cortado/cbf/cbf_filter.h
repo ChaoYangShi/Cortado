@@ -8,6 +8,7 @@
 #include <cortado/gcs/solver.h>
 #include <cortado/geometry/half_space.h>
 #include <cortado/geometry/polygon.h>
+#include <cortado/st/relative_transform.h>
 
 namespace cortado::cbf {
 
@@ -98,7 +99,19 @@ class CbfFilter {
   void clearSafeRegion();
   const std::optional<geometry::Polygon>& safeRegion() const;
 
+  // Time-varying corridor walls in absolute spacetime form (from the ST
+  // planner). At control time they are sliced into ordinary 2D half-spaces, so
+  // the safety filter tracks a moving safe corridor as time advances.
+  void setSpacetimeWalls(std::vector<st::SpacetimeHalfSpace> walls);
+  void clearSpacetimeWalls();
+  const std::vector<st::SpacetimeHalfSpace>& spacetimeWalls() const;
+
   CbfResult filter(const RobotState& state, const Vec2& nominal_control) const;
+  // Filter against the static constraints plus the spacetime corridor walls
+  // evaluated at absolute time `time`.
+  CbfResult filterAtTime(const RobotState& state,
+                         const Vec2& nominal_control,
+                         Scalar time) const;
   AckermannCbfResult filterAckermann(
       const AckermannRobotState& state,
       const AckermannControl& nominal_control) const;
@@ -124,6 +137,7 @@ class CbfFilter {
   CbfOptions options_;
   std::vector<geometry::Polygon> obstacles_;
   std::optional<geometry::Polygon> safe_region_;
+  std::vector<st::SpacetimeHalfSpace> spacetime_walls_;
 };
 
 }  // namespace cortado::cbf

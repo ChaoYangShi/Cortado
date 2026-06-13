@@ -388,6 +388,68 @@ const std::optional<geometry::Polygon>& CbfFilter::safeRegion() const {
   return safe_region_;
 }
 
+void CbfFilter::setSpacetimeWalls(std::vector<st::SpacetimeHalfSpace> walls) {
+  spacetime_walls_ = std::move(walls);
+}
+
+void CbfFilter::clearSpacetimeWalls() {
+  spacetime_walls_.clear();
+}
+
+const std::vector<st::SpacetimeHalfSpace>& CbfFilter::spacetimeWalls() const {
+  return spacetime_walls_;
+}
+
+CbfResult CbfFilter::filterAtTime(const RobotState& state,
+                                  const Vec2& nominal_control,
+                                  Scalar time) const {
+  CbfResult result;
+  if (!state.position.allFinite() || !state.velocity.allFinite() ||
+      !nominal_control.allFinite() || !std::isfinite(time)) {
+    result.status = SolveStatus::kInvalidInput;
+    return result;
+  }
+
+  result.active_constraints = buildConstraints(state);
+  result.min_barrier_value = kInfinity;
+
+  if (safe_region_) {
+    for (const geometry::HalfSpace& half_space : safe_region_->halfSpaces()) {
+      result.min_barrier_value =
+          std::min(result.min_barrier_value, barrierValue(state, half_space));
+    }
+  }
+
+  // Slice every spacetime corridor wall at the current absolute time, turning it
+  // into an ordinary safe-region half-space the existing projection QP consumes.
+  for (const st::SpacetimeHalfSpace& wall : spacetime_walls_) {
+    if (!wall.isValid(options_.epsilon)) {
+      continue;
+    }
+    const geometry::HalfSpace sliced = wall.evaluateAt(time);
+    result.active_constraints.push_back(
+        SafeRegionConstraint(state, sliced, options_));
+    result.min_barrier_value =
+        std::min(result.min_barrier_value, barrierValue(state, sliced));
+  }
+
+  for (const geometry::Polygon& obstacle : obstacles_) {
+    if (const auto active_face = ActiveObstacleFace(state, obstacle)) {
+      result.min_barrier_value =
+          std::min(result.min_barrier_value,
+                   ObstacleBarrier(state, *active_face));
+    }
+  }
+
+  result.control =
+      ProjectOntoConstraints(nominal_control, result.active_constraints, options_);
+  result.status = SatisfiesConstraints(result.control, result.active_constraints,
+                                       options_.epsilon * 10.0)
+                      ? SolveStatus::kSuccess
+                      : SolveStatus::kInfeasible;
+  return result;
+}
+
 CbfResult CbfFilter::filter(const RobotState& state,
                             const Vec2& nominal_control) const {
   CbfResult result;
