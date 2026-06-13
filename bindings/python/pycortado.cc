@@ -617,6 +617,18 @@ void BindSt(py::module_& m) {
   m.def("warm_start_from_trajectory", &st::WarmStartFromTrajectory,
         py::arg("previous"), py::arg("t0"), py::arg("horizon"), py::arg("dt"));
 
+  py::class_<st::WarmStartOptions>(m, "WarmStartOptions")
+      .def(py::init<>())
+      .CORTADO_RW(st::WarmStartOptions, ego_position)
+      .CORTADO_RW(st::WarmStartOptions, travel_direction)
+      .CORTADO_RW(st::WarmStartOptions, roll_dt)
+      .CORTADO_RW(st::WarmStartOptions, horizon)
+      .CORTADO_RW(st::WarmStartOptions, dt)
+      .CORTADO_RW(st::WarmStartOptions, command);
+
+  m.def("warm_start_seed", &st::WarmStartSeed, py::arg("previous"),
+        py::arg("options"));
+
   py::class_<st::DynamicObstacle>(m, "StDynamicObstacle")
       .def(py::init<>())
       .CORTADO_RW(st::DynamicObstacle, position)

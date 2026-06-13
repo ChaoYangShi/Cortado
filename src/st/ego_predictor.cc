@@ -133,4 +133,57 @@ EgoPrediction WarmStartFromTrajectory(const gcs::Trajectory& previous,
   return prediction;
 }
 
+EgoPrediction WarmStartSeed(const gcs::Trajectory& previous,
+                            const WarmStartOptions& options) {
+  // Roll the previous plan forward by roll_dt using the drift-free primitive.
+  // It samples at t0 + k*dt; we pass roll_dt as t0 so the window advances, then
+  // rebase the times back to the relative clock [0, horizon] below.
+  EgoPrediction rolled = WarmStartFromTrajectory(
+      previous, options.roll_dt, options.horizon, options.dt);
+  if (!rolled.isValid() || rolled.positions.size() < 2) {
+    return EgoPrediction{};  // Signal the caller to cold-start.
+  }
+
+  const Scalar eps = kEpsilon;
+  Vec2 axis = options.travel_direction;
+  const Scalar axis_norm = axis.norm();
+  if (axis_norm <= eps || !axis.allFinite()) {
+    return EgoPrediction{};
+  }
+  axis /= axis_norm;
+  const Vec2 lateral(-axis.y(), axis.x());
+
+  // Longitudinal pin: shift the rolled profile so its first sample sits at the
+  // ego's current longitudinal coordinate, absorbing tracking lag ALONG the
+  // lane only. Crucially we do NOT rigidly shift the lateral component -- doing
+  // so would drag the tail off the target lane whenever the ego lags the seed
+  // laterally, which is exactly what made a partial lane change collapse.
+  const Scalar ego_s = axis.dot(options.ego_position);
+  const Scalar ego_q = lateral.dot(options.ego_position);
+  const Scalar long_shift = ego_s - axis.dot(rolled.positions.front());
+
+  const Scalar target_q = options.command.target_lateral;
+  const Scalar transition =
+      std::max(options.command.lateral_transition_time, eps);
+
+  EgoPrediction seed;
+  const std::size_t n = rolled.positions.size();
+  seed.positions.reserve(n);
+  seed.times.reserve(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    // Rebase to the relative clock: the rolled sample at absolute time
+    // (roll_dt + tau) becomes the seed sample at tau in [0, horizon].
+    const Scalar tau = std::max(Scalar{0.0}, rolled.times[i] - options.roll_dt);
+    const Scalar s = axis.dot(rolled.positions[i]) + long_shift;
+    // Lateral re-sketched fresh toward the commanded lane: self-correcting, so
+    // the seed always carries the target-lane intent (架构: warm-start biases
+    // toward the target lane). The GCS time allocation still decides the actual
+    // merge timing downstream.
+    const Scalar q = ego_q + (target_q - ego_q) * SmoothStep(tau / transition);
+    seed.positions.push_back(s * axis + q * lateral);
+    seed.times.push_back(tau);
+  }
+  return seed;
+}
+
 }  // namespace cortado::st

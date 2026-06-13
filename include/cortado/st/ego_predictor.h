@@ -70,4 +70,34 @@ EgoPrediction WarmStartFromTrajectory(const gcs::Trajectory& previous,
                                       Scalar horizon,
                                       Scalar dt);
 
+// Options for the high-level rolling warm-start seed builder. Bundles the
+// rolling primitive above with the relative-frame bookkeeping that the planner
+// requires of a seed, so callers never thread absolute time or hand-rebase.
+struct WarmStartOptions {
+  Vec2 ego_position = Vec2::Zero();       // True current ego position (pin anchor).
+  Vec2 travel_direction = Vec2::UnitX();  // Lane heading (normalized inside).
+  Scalar roll_dt = 0.0;                   // Real time elapsed since the last plan.
+  Scalar horizon = 7.0;                   // Prediction window (seconds).
+  Scalar dt = 0.25;                       // Sampling step.
+  ManeuverCommand command;                // Upper-layer topological intent.
+};
+
+// High-level rolling warm-start seed. Decomposes the seed along the lane axis so
+// each axis carries the right kind of information:
+//   * Longitudinal -- the previous plan rolled forward by roll_dt, with its
+//     first sample pinned to the ego's current longitudinal coordinate. This
+//     preserves the GCS-allocated speed/timing profile (the wait-vs-accelerate
+//     merge game lives here) while absorbing tracking lag along the lane.
+//   * Lateral -- re-sketched every frame from the ego's current lateral offset
+//     toward command.target_lateral via smoothstep. The lateral axis encodes
+//     only the homotopy class (which lane), which the upper-layer command fixes;
+//     rolling the old lateral shape instead lets a partial lane change collapse
+//     because the seed forgets the target. Re-asserting the target each frame is
+//     self-correcting -- the seed always aims at the commanded lane.
+// Times are rebased to the planner's relative clock [0, horizon] (t0 = 0).
+// Returns an empty (invalid) prediction when the previous trajectory is too
+// short; callers should then cold-start with PredictEgoKinematic.
+EgoPrediction WarmStartSeed(const gcs::Trajectory& previous,
+                            const WarmStartOptions& options);
+
 }  // namespace cortado::st

@@ -200,8 +200,20 @@ AckermannMpcResult AckermannMpc::solve(
     const Vec2 path_direction = ReferenceDirection(reference, target_index);
     const Scalar tangent_heading =
         std::atan2(path_direction.y(), path_direction.x());
-    const Scalar lateral_error =
-        path_direction.x() * error.y() - path_direction.y() * error.x();
+    // Cross-track error is measured at the NEAREST reference point, not at the
+    // far lookahead target. Forming the cross product with the lookahead error
+    // leaks its (large) longitudinal component -path_dir.y*error.x into the
+    // lateral term whenever the path is tilted -- e.g. mid lane-change -- which
+    // can overwhelm and flip the true lateral sign, steering the ego the wrong
+    // way. The nearest point has near-zero longitudinal error by construction,
+    // so its cross-track is clean. The lookahead target still drives the tangent
+    // heading feed-forward above (curve preview); only the corrective term is
+    // moved to the nearest point.
+    const Vec2 nearest_point = reference.points[nearest];
+    const Vec2 nearest_direction = ReferenceDirection(reference, nearest);
+    const Vec2 nearest_error = nearest_point - position(state);
+    const Scalar lateral_error = nearest_direction.x() * nearest_error.y() -
+                                 nearest_direction.y() * nearest_error.x();
     const Scalar longitudinal_error = path_direction.dot(error);
     const Scalar target_heading =
         tangent_heading +

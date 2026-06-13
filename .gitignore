@@ -22,6 +22,10 @@ __pycache__/
 dist/
 .eggs/
 
+# Virtual environments (e.g. pydrake/Meshcat visualization venv)
+.venv*/
+venv/
+
 # Editor / OS
 .DS_Store
 *.swp
