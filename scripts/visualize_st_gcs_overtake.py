@@ -90,19 +90,11 @@ def build_scene():
         _make_obstacle("passing_car", [11.2, LANE_HIGH_Y], [0.95, 0.0], [1.35, 0.75]),
     ]
 
-    # 运动学温启动（冷启动）：上层行为规划已下达拓扑指令"向高车道变道超车"。
-    # 算法层无条件实现该指令——纵向匀速前向积分，横向朝目标车道平滑过渡。
-    # seed 因此偏向高车道、落在"超车"同伦类，走廊随之建在超车通道里；
-    # "减速等待 vs 加速直接变道"的时机由下游 GCS 柔性时间配给自然涌现。
-    ego_opts = c.EgoPredictionOptions()
-    ego_opts.start_position = EGO_START
-    ego_opts.travel_direction = np.array([1.0, 0.0])
-    ego_opts.initial_speed = CRUISE_SPEED
-    ego_opts.horizon = PREDICTION_HORIZON
-    ego_opts.dt = 0.25
-    ego_opts.command.target_lateral = LANE_HIGH_Y  # 上层决策：经高车道超车
-    ego_opts.command.lateral_transition_time = 2.5
-    ego = c.predict_ego_kinematic(ego_opts)
+    # 首帧冷启动：上层行为规划已下达拓扑指令"向高车道变道超车"。算法层无
+    # 条件实现该指令——纵向匀速前向积分，横向朝目标车道平滑过渡。seed 因此
+    # 偏向高车道、落在"超车"同伦类，走廊随之建在超车通道里；"减速等待 vs
+    # 加速直接变道"的时机由下游 GCS 柔性时间配给自然涌现。
+    ego = cold_start_ego(EGO_START, t0=0.0)
 
     domain = c.Polygon.box(
         np.array([ROAD_X_MIN, ROAD_Y_MIN]), np.array([ROAD_X_MAX, ROAD_Y_MAX])
@@ -110,10 +102,23 @@ def build_scene():
     return ego, obstacles, domain
 
 
-def plan(ego, obstacles, domain):
+def advance_obstacles(obstacles, dt):
+    """把障碍物按各自速度推进 dt，用于滚动重规划的下一帧感知输入。"""
+    moved = []
+    for o in obstacles:
+        m = c.StDynamicObstacle()
+        m.position = np.asarray(o.position) + np.asarray(o.velocity) * dt
+        m.velocity = np.asarray(o.velocity)
+        m.size = np.asarray(o.size)
+        moved.append(m)
+    return moved
+
+
+def plan(ego, obstacles, domain, t0=0.0):
     opts = c.SpacetimePlannerOptions()
     opts.corridor.horizon = PREDICTION_HORIZON
     opts.corridor.slice_dt = 0.5
+    opts.corridor.t0 = t0
     opts.corridor.reference_velocity = np.array([CRUISE_SPEED, 0.0])
     opts.corridor.obstacle_inflation = np.array([0.15, 0.10])
     opts.forward_direction = np.array([1.0, 0.0])
@@ -121,6 +126,31 @@ def plan(ego, obstacles, domain):
 
     planner = c.SpacetimePlanner(opts)
     return planner.plan(ego, obstacles, domain)
+
+
+def cold_start_ego(start_position, t0=0.0):
+    """冷启动：朝上层指令目标车道(高车道)的运动学前向积分。"""
+    o = c.EgoPredictionOptions()
+    o.start_position = np.asarray(start_position, dtype=float)
+    o.travel_direction = np.array([1.0, 0.0])
+    o.initial_speed = CRUISE_SPEED
+    o.t0 = t0
+    o.horizon = PREDICTION_HORIZON
+    o.dt = 0.25
+    o.command.target_lateral = LANE_HIGH_Y
+    o.command.lateral_transition_time = 2.5
+    return c.predict_ego_kinematic(o)
+
+
+def warm_start_ego(prev_result, t0, start_position):
+    """滚动热启动：复用上一帧最优轨迹；过短或无效时降级冷启动。"""
+    if prev_result is not None and str(prev_result.status) == "SolveStatus.SUCCESS":
+        ws = c.warm_start_from_trajectory(
+            prev_result.reference, t0, PREDICTION_HORIZON, 0.25
+        )
+        if ws.is_valid():
+            return ws
+    return cold_start_ego(start_position, t0)
 
 
 # ---------------------------------------------------------------------------
@@ -298,6 +328,10 @@ def _parse_args():
                    help="障碍物预测斜柱的时间切片数")
     p.add_argument("--animate", action="store_true", help="录制沿参考轨迹的时间动画")
     p.add_argument("--top", action="store_true", help="使用俯视 2D 渲染模式")
+    p.add_argument("--frames", type=int, default=1,
+                   help="滚动重规划帧数（>1 时启用滚动热启动；默认 1）")
+    p.add_argument("--replan-dt", type=float, default=0.5,
+                   help="滚动重规划帧间隔（秒，默认 0.5）")
     p.add_argument("--hold", type=float, default=600.0,
                    help="渲染后保持 Meshcat 服务器存活的秒数（0 表示不等待）")
     return p.parse_args()
@@ -307,7 +341,22 @@ def main() -> int:
     args = _parse_args()
 
     ego, obstacles, domain = build_scene()
-    result = plan(ego, obstacles, domain)
+
+    # 滚动重规划：首帧冷启动，其后每帧用上一帧最优轨迹做热启动（架构 §1）。
+    # 障碍物随帧前移以模拟真实感知刷新。
+    result = plan(ego, obstacles, domain, t0=0.0)
+    prev = result
+    for k in range(1, max(1, args.frames)):
+        t0 = k * args.replan_dt
+        obstacles = advance_obstacles(obstacles, args.replan_dt)
+        # 自车起点取上一帧轨迹在 t0 处的位置（滚动锚点）。
+        anchor = np.asarray(prev.reference.points[0]) if prev is not None else EGO_START
+        ego = warm_start_ego(prev, t0, anchor)
+        result = plan(ego, obstacles, domain, t0=t0)
+        warm = prev is not None and str(prev.status) == "SolveStatus.SUCCESS"
+        print(f"frame {k}: t0={t0:.2f}  {'热启动' if warm else '冷启动'}  "
+              f"status={result.status}  regions={len(result.corridor.regions)}")
+        prev = result
 
     print(f"plan status      : {result.status}")
     print(f"corridor regions : {len(result.corridor.regions)}")
