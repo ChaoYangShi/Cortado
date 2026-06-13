@@ -19,6 +19,11 @@ struct SearchOptions {
   Scalar edge_cost_weight = 1.0;
   Vec2 forward_direction = Vec2::Zero();
   Scalar min_forward_progress = 0.0;
+
+  // When true, an edge is traversable only if it does not move backward in time
+  // (target.midTime() + eps >= source.midTime()). Enforces the DAG structure of
+  // a spacetime tube graph even if backward edges exist.
+  bool enforce_time_monotonic = false;
 };
 
 struct TrajectoryOptions {

@@ -1,5 +1,6 @@
 #include <cortado/gcs/graph.h>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -28,6 +29,17 @@ NodeId Graph::addNode(const geometry::Polygon& region,
   }
 
   nodes_.push_back(std::move(node));
+  return id;
+}
+
+NodeId Graph::addSpacetimeNode(const geometry::Polygon& region,
+                               Scalar t_min,
+                               Scalar t_max,
+                               const Vec2& representative,
+                               std::string name) {
+  const NodeId id = addNode(region, representative, std::move(name));
+  nodes_[id].t_min = std::min(t_min, t_max);
+  nodes_[id].t_max = std::max(t_min, t_max);
   return id;
 }
 
@@ -167,6 +179,40 @@ void Graph::connectOverlappingRegions(Scalar min_overlap_area,
         if (hasEdge(backward)) {
           edges_[backward].transition_region = overlap;
         }
+      }
+    }
+  }
+}
+
+void Graph::connectSpacetimeRegions(Scalar min_overlap_area) {
+  for (NodeId i = 0; i < nodes_.size(); ++i) {
+    for (NodeId j = 0; j < nodes_.size(); ++j) {
+      if (i == j) {
+        continue;
+      }
+      const Node& source = nodes_[i];
+      const Node& target = nodes_[j];
+
+      // Time must advance (or hold) along the edge: directed, time-forward.
+      if (source.midTime() > target.midTime() + kEpsilon) {
+        continue;
+      }
+      // Time intervals must overlap so the prisms are temporally adjacent.
+      if (source.t_min > target.t_max + kEpsilon ||
+          target.t_min > source.t_max + kEpsilon) {
+        continue;
+      }
+
+      std::optional<geometry::Polygon> overlap =
+          source.region.overlapRegion(target.region, min_overlap_area);
+      if (!overlap || overlap->area() <= min_overlap_area) {
+        continue;
+      }
+
+      const Scalar cost = RepresentativeDistance(source, target);
+      const EdgeId forward = addEdge(i, j, cost);
+      if (hasEdge(forward)) {
+        edges_[forward].transition_region = overlap;
       }
     }
   }

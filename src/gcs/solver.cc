@@ -324,6 +324,12 @@ PathResult Solver::search(NodeId start,
         continue;
       }
 
+      if (options.enforce_time_monotonic &&
+          g.node(edge.target).midTime() + kEpsilon <
+              g.node(edge.source).midTime()) {
+        continue;
+      }
+
       const Scalar edge_cost = options.edge_cost_weight * edge.cost;
       if (!std::isfinite(edge_cost) || edge_cost < 0.0) {
         continue;

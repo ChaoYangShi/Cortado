@@ -21,6 +21,14 @@ struct Node {
   geometry::Polygon region;
   Vec2 representative = Vec2::Zero();
   std::string name;
+
+  // Time extent of the spacetime prism this node represents. For purely spatial
+  // (2D) graphs both bounds stay 0 and the time checks become no-ops, so legacy
+  // usage is unaffected.
+  Scalar t_min = 0.0;
+  Scalar t_max = 0.0;
+
+  Scalar midTime() const { return 0.5 * (t_min + t_max); }
 };
 
 struct Edge {
@@ -39,6 +47,15 @@ class Graph {
   NodeId addNode(const geometry::Polygon& region,
                  const Vec2& representative = Vec2::Zero(),
                  std::string name = {});
+
+  // Add a spacetime prism node carrying a time interval [t_min, t_max]. The
+  // spatial `region` is the relative-frame cross-section.
+  NodeId addSpacetimeNode(const geometry::Polygon& region,
+                          Scalar t_min,
+                          Scalar t_max,
+                          const Vec2& representative = Vec2::Zero(),
+                          std::string name = {});
+
   EdgeId addEdge(NodeId source,
                  NodeId target,
                  Scalar cost = 1.0,
@@ -63,6 +80,13 @@ class Graph {
                                            Scalar eps = kEpsilon) const;
   void connectOverlappingRegions(Scalar min_overlap_area = kEpsilon,
                                  bool bidirectional = true);
+
+  // Connect spacetime prism nodes: an edge is added only when two nodes overlap
+  // spatially AND their time intervals overlap AND time advances along the edge
+  // (source.midTime() <= target.midTime()). The result is a directed,
+  // time-forward tube graph (a DAG), matching the single-direction connectivity
+  // the behavior layer locks in.
+  void connectSpacetimeRegions(Scalar min_overlap_area = kEpsilon);
 
   void clear();
 
