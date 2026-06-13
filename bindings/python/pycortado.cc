@@ -581,6 +581,8 @@ void BindSt(py::module_& m) {
       .CORTADO_RW(st::SpacetimeRegion, spatial)
       .CORTADO_RW(st::SpacetimeRegion, t_min)
       .CORTADO_RW(st::SpacetimeRegion, t_max)
+      .CORTADO_RW(st::SpacetimeRegion, seed)
+      .CORTADO_RW(st::SpacetimeRegion, has_seed)
       .def("duration", &st::SpacetimeRegion::duration)
       .def("mid_time", &st::SpacetimeRegion::midTime)
       .def("representative", &st::SpacetimeRegion::representative)
