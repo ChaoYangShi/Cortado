@@ -5,6 +5,11 @@
 #include <cortado/geometry/polygon.h>
 #include <cortado/geometry/ray_caster.h>
 #include <cortado/mpc/ackermann_mpc.h>
+#include <cortado/st/corridor_builder.h>
+#include <cortado/st/relative_transform.h>
+#include <cortado/st/spacetime_planner.h>
+#include <cortado/st/spacetime_region.h>
+#include <cortado/st/time_allocation.h>
 
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
@@ -446,8 +451,14 @@ void BindCbf(py::module_& m) {
       .def("set_safe_region", &cbf::CbfFilter::setSafeRegion)
       .def("clear_safe_region", &cbf::CbfFilter::clearSafeRegion)
       .def("safe_region", &cbf::CbfFilter::safeRegion)
+      .def("set_spacetime_walls", &cbf::CbfFilter::setSpacetimeWalls,
+           py::arg("walls"))
+      .def("clear_spacetime_walls", &cbf::CbfFilter::clearSpacetimeWalls)
+      .def("spacetime_walls", &cbf::CbfFilter::spacetimeWalls)
       .def("filter", &cbf::CbfFilter::filter, py::arg("state"),
            py::arg("nominal_control"))
+      .def("filter_at_time", &cbf::CbfFilter::filterAtTime, py::arg("state"),
+           py::arg("nominal_control"), py::arg("time"))
       .def("filter_ackermann", &cbf::CbfFilter::filterAckermann,
            py::arg("state"), py::arg("nominal_control"))
       .def("filter_trajectory", &cbf::CbfFilter::filterTrajectory,
@@ -536,6 +547,138 @@ void BindMpc(py::module_& m) {
   m.def("ackermann_position", &mpc::position, py::arg("state"));
 }
 
+void BindSt(py::module_& m) {
+  py::class_<st::SpacetimeHalfSpace>(m, "SpacetimeHalfSpace")
+      .def(py::init<>())
+      .CORTADO_RW(st::SpacetimeHalfSpace, normal_xy)
+      .CORTADO_RW(st::SpacetimeHalfSpace, normal_t)
+      .CORTADO_RW(st::SpacetimeHalfSpace, offset)
+      .def("evaluate_at", &st::SpacetimeHalfSpace::evaluateAt, py::arg("t"))
+      .def("is_valid", &st::SpacetimeHalfSpace::isValid,
+           py::arg("eps") = kEpsilon);
+
+  py::class_<st::RelativeTransform>(m, "RelativeTransform")
+      .def(py::init<>())
+      .def(py::init<const Vec2&, const Vec2&, Scalar>(), py::arg("origin"),
+           py::arg("reference_velocity"), py::arg("t0") = 0.0)
+      .CORTADO_RW(st::RelativeTransform, origin)
+      .CORTADO_RW(st::RelativeTransform, reference_velocity)
+      .CORTADO_RW(st::RelativeTransform, t0)
+      .def("to_relative", &st::RelativeTransform::toRelative,
+           py::arg("absolute_position"), py::arg("t"))
+      .def("to_absolute", &st::RelativeTransform::toAbsolute,
+           py::arg("relative_position"), py::arg("t"))
+      .def("footprint_to_relative", &st::RelativeTransform::footprintToRelative,
+           py::arg("absolute"), py::arg("t"))
+      .def("inverse_transform", &st::RelativeTransform::inverseTransform,
+           py::arg("relative"));
+
+  py::class_<st::SpacetimeRegion>(m, "SpacetimeRegion")
+      .def(py::init<>())
+      .def(py::init<geometry::Polygon, Scalar, Scalar>(), py::arg("spatial"),
+           py::arg("t_min"), py::arg("t_max"))
+      .CORTADO_RW(st::SpacetimeRegion, spatial)
+      .CORTADO_RW(st::SpacetimeRegion, t_min)
+      .CORTADO_RW(st::SpacetimeRegion, t_max)
+      .def("duration", &st::SpacetimeRegion::duration)
+      .def("mid_time", &st::SpacetimeRegion::midTime)
+      .def("representative", &st::SpacetimeRegion::representative)
+      .def("overlaps", &st::SpacetimeRegion::overlaps, py::arg("other"),
+           py::arg("min_overlap_area") = kEpsilon, py::arg("eps") = kEpsilon);
+
+  py::class_<st::EgoPrediction>(m, "EgoPrediction")
+      .def(py::init<>())
+      .CORTADO_RW(st::EgoPrediction, positions)
+      .CORTADO_RW(st::EgoPrediction, times)
+      .def("position_at", &st::EgoPrediction::positionAt, py::arg("t"));
+
+  py::class_<st::DynamicObstacle>(m, "StDynamicObstacle")
+      .def(py::init<>())
+      .CORTADO_RW(st::DynamicObstacle, position)
+      .CORTADO_RW(st::DynamicObstacle, velocity)
+      .CORTADO_RW(st::DynamicObstacle, size)
+      .def("footprint_at", &st::DynamicObstacle::footprintAt, py::arg("t"),
+           py::arg("reference_time"), py::arg("inflation") = Vec2::Zero());
+
+  py::class_<st::CorridorBuilderOptions>(m, "CorridorBuilderOptions")
+      .def(py::init<>())
+      .CORTADO_RW(st::CorridorBuilderOptions, horizon)
+      .CORTADO_RW(st::CorridorBuilderOptions, slice_dt)
+      .CORTADO_RW(st::CorridorBuilderOptions, t0)
+      .CORTADO_RW(st::CorridorBuilderOptions, reference_velocity)
+      .CORTADO_RW(st::CorridorBuilderOptions, obstacle_inflation)
+      .CORTADO_RW(st::CorridorBuilderOptions, inflation);
+
+  py::class_<st::CorridorResult>(m, "CorridorResult")
+      .CORTADO_RO(st::CorridorResult, status)
+      .CORTADO_RO(st::CorridorResult, transform)
+      .CORTADO_RO(st::CorridorResult, regions)
+      .CORTADO_RO(st::CorridorResult, slice_times);
+
+  py::class_<st::CorridorBuilder>(m, "CorridorBuilder")
+      .def(py::init<st::CorridorBuilderOptions>(),
+           py::arg("options") = st::CorridorBuilderOptions{})
+      .def("set_options", &st::CorridorBuilder::setOptions)
+      .def_property_readonly("options", &st::CorridorBuilder::options)
+      .def("build", &st::CorridorBuilder::build, py::arg("ego"),
+           py::arg("obstacles"), py::arg("domain"));
+
+  py::class_<st::TimeWindow>(m, "TimeWindow")
+      .def(py::init<>())
+      .CORTADO_RW(st::TimeWindow, lower)
+      .CORTADO_RW(st::TimeWindow, upper);
+
+  py::class_<st::TimeAllocationOptions>(m, "TimeAllocationOptions")
+      .def(py::init<>())
+      .CORTADO_RW(st::TimeAllocationOptions, min_speed)
+      .CORTADO_RW(st::TimeAllocationOptions, max_speed)
+      .CORTADO_RW(st::TimeAllocationOptions, reference_speed)
+      .CORTADO_RW(st::TimeAllocationOptions, smoothing_weight)
+      .CORTADO_RW(st::TimeAllocationOptions, max_iterations)
+      .CORTADO_RW(st::TimeAllocationOptions, tolerance)
+      .CORTADO_RW(st::TimeAllocationOptions, epsilon);
+
+  py::class_<st::TimeAllocationResult>(m, "TimeAllocationResult")
+      .CORTADO_RO(st::TimeAllocationResult, status)
+      .CORTADO_RO(st::TimeAllocationResult, times)
+      .CORTADO_RO(st::TimeAllocationResult, speeds)
+      .CORTADO_RO(st::TimeAllocationResult, iterations);
+
+  m.def("allocate_time", &st::AllocateTime, py::arg("waypoints"),
+        py::arg("windows"),
+        py::arg("options") = st::TimeAllocationOptions{});
+
+  py::class_<st::SpacetimePlannerOptions>(m, "SpacetimePlannerOptions")
+      .def(py::init<>())
+      .CORTADO_RW(st::SpacetimePlannerOptions, corridor)
+      .CORTADO_RW(st::SpacetimePlannerOptions, time_allocation)
+      .CORTADO_RW(st::SpacetimePlannerOptions, forward_direction)
+      .CORTADO_RW(st::SpacetimePlannerOptions, retiming_iterations)
+      .CORTADO_RW(st::SpacetimePlannerOptions, min_overlap_area);
+
+  py::class_<st::CorridorWall>(m, "CorridorWall")
+      .CORTADO_RO(st::CorridorWall, node_index)
+      .CORTADO_RO(st::CorridorWall, t_min)
+      .CORTADO_RO(st::CorridorWall, t_max)
+      .CORTADO_RO(st::CorridorWall, half_spaces);
+
+  py::class_<st::SpacetimePlanResult>(m, "SpacetimePlanResult")
+      .CORTADO_RO(st::SpacetimePlanResult, status)
+      .CORTADO_RO(st::SpacetimePlanResult, transform)
+      .CORTADO_RO(st::SpacetimePlanResult, reference)
+      .CORTADO_RO(st::SpacetimePlanResult, path_nodes)
+      .CORTADO_RO(st::SpacetimePlanResult, walls)
+      .CORTADO_RO(st::SpacetimePlanResult, corridor);
+
+  py::class_<st::SpacetimePlanner>(m, "SpacetimePlanner")
+      .def(py::init<st::SpacetimePlannerOptions>(),
+           py::arg("options") = st::SpacetimePlannerOptions{})
+      .def("set_options", &st::SpacetimePlanner::setOptions)
+      .def_property_readonly("options", &st::SpacetimePlanner::options)
+      .def("plan", &st::SpacetimePlanner::plan, py::arg("ego"),
+           py::arg("obstacles"), py::arg("domain"));
+}
+
 }  // namespace
 }  // namespace cortado
 
@@ -547,6 +690,7 @@ PYBIND11_MODULE(pycortado, m) {
   cortado::BindGcs(m);
   cortado::BindCbf(m);
   cortado::BindMpc(m);
+  cortado::BindSt(m);
 }
 
 #undef CORTADO_RW
