@@ -44,3 +44,10 @@ add_executable(cortado_tests
 target_link_libraries(cortado_tests PRIVATE cortado)
 target_compile_features(cortado_tests PRIVATE cxx_std_17)
 add_test(NAME cortado_tests COMMAND cortado_tests)
+
+add_executable(cortado_st_tests
+  tests/test_spacetime.cc
+)
+target_link_libraries(cortado_st_tests PRIVATE cortado)
+target_compile_features(cortado_st_tests PRIVATE cxx_std_17)
+add_test(NAME cortado_st_tests COMMAND cortado_st_tests)
