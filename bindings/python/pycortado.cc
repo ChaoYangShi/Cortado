@@ -591,7 +591,8 @@ void BindSt(py::module_& m) {
       .def(py::init<>())
       .CORTADO_RW(st::EgoPrediction, positions)
       .CORTADO_RW(st::EgoPrediction, times)
-      .def("position_at", &st::EgoPrediction::positionAt, py::arg("t"));
+      .def("position_at", &st::EgoPrediction::positionAt, py::arg("t"))
+      .def("is_valid", &st::EgoPrediction::isValid);
 
   py::class_<st::ManeuverCommand>(m, "ManeuverCommand")
       .def(py::init<>())
@@ -610,6 +611,9 @@ void BindSt(py::module_& m) {
       .CORTADO_RW(st::EgoPredictionOptions, command);
 
   m.def("predict_ego_kinematic", &st::PredictEgoKinematic, py::arg("options"));
+
+  m.def("warm_start_from_trajectory", &st::WarmStartFromTrajectory,
+        py::arg("previous"), py::arg("t0"), py::arg("horizon"), py::arg("dt"));
 
   py::class_<st::DynamicObstacle>(m, "StDynamicObstacle")
       .def(py::init<>())
