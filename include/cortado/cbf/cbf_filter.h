@@ -114,7 +114,8 @@ class CbfFilter {
                          Scalar time) const;
   AckermannCbfResult filterAckermann(
       const AckermannRobotState& state,
-      const AckermannControl& nominal_control) const;
+      const AckermannControl& nominal_control,
+      Scalar time = 0.0) const;
   CbfResult filterTrajectory(const RobotState& state,
                              const gcs::Trajectory& trajectory,
                              Scalar time) const;
@@ -124,7 +125,8 @@ class CbfFilter {
   std::vector<CbfConstraint> buildConstraints(const RobotState& state) const;
   std::vector<CbfConstraint> buildAckermannConstraints(
       const AckermannRobotState& state,
-      const AckermannControl& linearization_control = AckermannControl{}) const;
+      const AckermannControl& linearization_control = AckermannControl{},
+      Scalar time = 0.0) const;
   TrajectoryCommand nominalControlFromTrajectory(
       const RobotState& state,
       const gcs::Trajectory& trajectory,

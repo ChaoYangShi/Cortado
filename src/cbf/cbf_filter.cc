@@ -487,12 +487,13 @@ CbfResult CbfFilter::filter(const RobotState& state,
 
 AckermannCbfResult CbfFilter::filterAckermann(
     const AckermannRobotState& state,
-    const AckermannControl& nominal_control) const {
+    const AckermannControl& nominal_control,
+    Scalar time) const {
   AckermannCbfResult result;
   if (!IsFinite(state) || !IsFinite(nominal_control) || options_.dt <= 0.0 ||
       options_.wheelbase <= kEpsilon || options_.max_acceleration < 0.0 ||
       options_.max_deceleration < 0.0 || options_.max_steering < 0.0 ||
-      options_.max_steering_rate < 0.0) {
+      options_.max_steering_rate < 0.0 || !std::isfinite(time)) {
     result.status = SolveStatus::kInvalidInput;
     return result;
   }
@@ -500,7 +501,7 @@ AckermannCbfResult CbfFilter::filterAckermann(
   const AckermannControl linearization_control =
       ClampAckermannControl(nominal_control, options_);
   result.active_constraints =
-      buildAckermannConstraints(state, linearization_control);
+      buildAckermannConstraints(state, linearization_control, time);
   result.min_barrier_value = kInfinity;
 
   if (safe_region_) {
@@ -509,6 +510,20 @@ AckermannCbfResult CbfFilter::filterAckermann(
           std::min(result.min_barrier_value,
                    SafeRegionBarrier(state, half_space));
     }
+  }
+  // Time-varying corridor walls sliced at the current absolute time -- the same
+  // moving safe-corridor the double-integrator filterAtTime tracks, now folded
+  // into the Ackermann barrier accounting (架构 §4: 凸多面体边界 -> 控制域 CBF).
+  for (const st::SpacetimeHalfSpace& wall : spacetime_walls_) {
+    if (!wall.isValid(options_.epsilon)) {
+      continue;
+    }
+    const geometry::HalfSpace sliced = wall.evaluateAt(time);
+    if (!sliced.isValid(options_.epsilon)) {
+      continue;
+    }
+    result.min_barrier_value =
+        std::min(result.min_barrier_value, SafeRegionBarrier(state, sliced));
   }
   for (const geometry::Polygon& obstacle : obstacles_) {
     if (const auto active_face = ActiveObstacleFace(state, obstacle)) {
@@ -573,10 +588,11 @@ std::vector<CbfConstraint> CbfFilter::buildConstraints(
 
 std::vector<CbfConstraint> CbfFilter::buildAckermannConstraints(
     const AckermannRobotState& state,
-    const AckermannControl& linearization_control) const {
+    const AckermannControl& linearization_control,
+    Scalar time) const {
   std::vector<CbfConstraint> constraints;
   if (!IsFinite(state) || !IsFinite(linearization_control) || options_.dt <= 0.0 ||
-      options_.wheelbase <= kEpsilon) {
+      options_.wheelbase <= kEpsilon || !std::isfinite(time)) {
     return constraints;
   }
 
@@ -599,6 +615,28 @@ std::vector<CbfConstraint> CbfFilter::buildAckermannConstraints(
           current_barrier, predicted_barrier, gradient, clamped_control,
           options_));
     }
+  }
+
+  // Time-varying corridor walls: slice each at `time` into an ordinary
+  // half-space, then build the same linearized discrete Ackermann constraint as
+  // a safe-region face. Lets the Ackermann CBF track the moving ST corridor.
+  for (const st::SpacetimeHalfSpace& wall : spacetime_walls_) {
+    if (!wall.isValid(options_.epsilon)) {
+      continue;
+    }
+    const geometry::HalfSpace sliced = wall.evaluateAt(time);
+    if (!sliced.isValid(options_.epsilon)) {
+      continue;
+    }
+    const Scalar current_barrier = SafeRegionBarrier(state, sliced);
+    const Scalar predicted_barrier =
+        SafeRegionBarrier(predictAckermann(state, clamped_control), sliced);
+    const Vec2 gradient =
+        AckermannBarrierGradient(*this, state, clamped_control, sliced,
+                                 SafeRegionBarrier, options_);
+    constraints.push_back(LinearizedDiscreteConstraint(
+        current_barrier, predicted_barrier, gradient, clamped_control,
+        options_));
   }
 
   for (const geometry::Polygon& obstacle : obstacles_) {
