@@ -461,7 +461,7 @@ void BindCbf(py::module_& m) {
       .def("filter_at_time", &cbf::CbfFilter::filterAtTime, py::arg("state"),
            py::arg("nominal_control"), py::arg("time"))
       .def("filter_ackermann", &cbf::CbfFilter::filterAckermann,
-           py::arg("state"), py::arg("nominal_control"))
+           py::arg("state"), py::arg("nominal_control"), py::arg("time") = 0.0)
       .def("filter_trajectory", &cbf::CbfFilter::filterTrajectory,
            py::arg("state"), py::arg("trajectory"), py::arg("time"))
       .def("barrier_value", &cbf::CbfFilter::barrierValue, py::arg("state"),
@@ -470,7 +470,8 @@ void BindCbf(py::module_& m) {
            py::arg("state"))
       .def("build_ackermann_constraints",
            &cbf::CbfFilter::buildAckermannConstraints, py::arg("state"),
-           py::arg("linearization_control") = cbf::AckermannControl{})
+           py::arg("linearization_control") = cbf::AckermannControl{},
+           py::arg("time") = 0.0)
       .def("nominal_control_from_trajectory",
            &cbf::CbfFilter::nominalControlFromTrajectory, py::arg("state"),
            py::arg("trajectory"), py::arg("time"))
@@ -627,6 +628,21 @@ void BindSt(py::module_& m) {
       .CORTADO_RW(st::WarmStartOptions, command);
 
   m.def("warm_start_seed", &st::WarmStartSeed, py::arg("previous"),
+        py::arg("options"));
+
+  py::class_<st::ShadowBrakeOptions>(m, "ShadowBrakeOptions")
+      .def(py::init<>())
+      .CORTADO_RW(st::ShadowBrakeOptions, ego_position)
+      .CORTADO_RW(st::ShadowBrakeOptions, travel_direction)
+      .CORTADO_RW(st::ShadowBrakeOptions, initial_speed)
+      .CORTADO_RW(st::ShadowBrakeOptions, lane_center_lateral)
+      .CORTADO_RW(st::ShadowBrakeOptions, deceleration)
+      .CORTADO_RW(st::ShadowBrakeOptions, lateral_settle_time)
+      .CORTADO_RW(st::ShadowBrakeOptions, t0)
+      .CORTADO_RW(st::ShadowBrakeOptions, horizon)
+      .CORTADO_RW(st::ShadowBrakeOptions, dt);
+
+  m.def("shadow_brake_trajectory", &st::ShadowBrakeTrajectory,
         py::arg("options"));
 
   py::class_<st::DynamicObstacle>(m, "StDynamicObstacle")
