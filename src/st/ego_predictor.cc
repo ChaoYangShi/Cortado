@@ -186,4 +186,51 @@ EgoPrediction WarmStartSeed(const gcs::Trajectory& previous,
   return seed;
 }
 
+gcs::Trajectory ShadowBrakeTrajectory(const ShadowBrakeOptions& options) {
+  gcs::Trajectory trajectory;
+  const Scalar eps = kEpsilon;
+
+  Vec2 axis = options.travel_direction;
+  const Scalar axis_norm = axis.norm();
+  if (axis_norm <= eps || !axis.allFinite() || options.horizon < 0.0 ||
+      options.dt <= 0.0 || !options.ego_position.allFinite()) {
+    return trajectory;  // Invalid: leave empty (points.size() < 2).
+  }
+  axis /= axis_norm;
+  const Vec2 lateral(-axis.y(), axis.x());
+
+  const Scalar start_s = axis.dot(options.ego_position);
+  const Scalar start_q = lateral.dot(options.ego_position);
+  const Scalar target_q = options.lane_center_lateral;
+  const Scalar decel = std::max(options.deceleration, eps);
+  const Scalar v0 = std::max(options.initial_speed, Scalar{0.0});
+  // Time to come to a full stop under the constant brake; past it the position
+  // holds (no backward creep along the lane).
+  const Scalar t_stop = v0 / decel;
+  const Scalar settle = std::max(options.lateral_settle_time, eps);
+
+  const std::size_t steps =
+      static_cast<std::size_t>(std::floor(options.horizon / options.dt)) + 1;
+  trajectory.points.reserve(steps);
+  trajectory.time.reserve(steps);
+
+  for (std::size_t i = 0; i < steps; ++i) {
+    const Scalar tau =
+        std::min(options.horizon, static_cast<Scalar>(i) * options.dt);
+
+    // Longitudinal: decelerate at -decel, clamped at the stop point.
+    const Scalar tb = std::min(tau, t_stop);
+    const Scalar s = start_s + v0 * tb - 0.5 * decel * tb * tb;
+
+    // Lateral: smoothstep back to the locked lane center.
+    const Scalar q =
+        start_q + (target_q - start_q) * SmoothStep(tau / settle);
+
+    trajectory.points.push_back(s * axis + q * lateral);
+    trajectory.time.push_back(options.t0 + tau);
+  }
+
+  return trajectory;
+}
+
 }  // namespace cortado::st

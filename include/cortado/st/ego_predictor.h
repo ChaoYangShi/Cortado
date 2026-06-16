@@ -100,4 +100,29 @@ struct WarmStartOptions {
 EgoPrediction WarmStartSeed(const gcs::Trajectory& previous,
                             const WarmStartOptions& options);
 
+// Options for the §5 shadow brake trajectory: the background safety fall-back
+// that the controller switches to with zero latency when the ST-GCS reports the
+// corridor infeasible (a topological dead-lock). It is a pure kinematic
+// strong-brake-to-stop along the locked current lane center -- it does NOT sense
+// obstacles or plan; physical safety against intruders is the CBF backstop's
+// job. See 算法架构.md section 5.
+struct ShadowBrakeOptions {
+  Vec2 ego_position = Vec2::Zero();        // True current ego position.
+  Vec2 travel_direction = Vec2::UnitX();   // Lane heading (normalized inside).
+  Scalar initial_speed = 0.0;              // Longitudinal speed at t0.
+  Scalar lane_center_lateral = 0.0;        // Locked current lane center (lateral).
+  Scalar deceleration = 5.0;               // Strong brake magnitude (m/s^2, >0).
+  Scalar lateral_settle_time = 1.0;        // Smoothstep return-to-center window (s).
+  Scalar t0 = 0.0;                         // Absolute reference time.
+  Scalar horizon = 7.0;                    // Trajectory window (seconds).
+  Scalar dt = 0.25;                        // Sampling step.
+};
+
+// Build the shadow brake trajectory directly in the ABSOLUTE frame with physical
+// time stamps, ready for the MPC tracker. Longitudinally the ego decelerates at
+// -deceleration and HOLDS at the stop point (never reverses); laterally it eases
+// (smoothstep) back to the locked lane center over lateral_settle_time. Returns
+// an empty (invalid: points.size() < 2) trajectory on invalid input.
+gcs::Trajectory ShadowBrakeTrajectory(const ShadowBrakeOptions& options);
+
 }  // namespace cortado::st
