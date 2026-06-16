@@ -91,6 +91,17 @@ class AgentConfig:
     mpc_lookahead_time: float = 1.0
     mpc_max_steering_rate: float = 2.0  # rad/s
     mpc_speed_margin: float = 0.5       # max_speed = cruise + margin
+    # 影子减速轨迹（架构 §5）：plan-fail/INFEASIBLE 时无缝切到的"沿当前车道
+    # 中心强力刹车"安全兜底。decel 越大刹得越狠。
+    shadow_decel: float = 5.0           # 影子刹车减速度 m/s²
+    shadow_settle_time: float = 1.0     # 影子横向回正到车道中心的过渡 s
+    # 控制域 CBF 物理屏障（架构 §4）：夹在 MPC 输出与最终动作之间，把动态障碍
+    # 当前 footprint + 走廊时空墙转成控制输入域约束，对 MPC 标称控制做安全投影。
+    # 治"plan-ok 帧仍满油门撞前方慢车"的高速追尾。
+    cbf_enabled: bool = True
+    cbf_alpha_1: float = 2.0
+    cbf_alpha_2: float = 2.0
+    cbf_inflation: tuple[float, float] = (1.0, 0.5)  # CBF 障碍膨胀半长(纵,横) m
 
 
 @dataclass
@@ -105,6 +116,9 @@ class AgentDebug:
     accel: float = 0.0
     steering: float = 0.0
     reference_pts: int = 0
+    shadow: bool = False          # 本帧是否走影子减速兜底
+    cbf_active: bool = False      # 本帧 CBF 是否实际修改了控制
+    cbf_barrier: float = float("inf")  # CBF 最小屏障值（越小越贴近边界）
 
 
 class CortadoHighwayAgent:
@@ -134,8 +148,34 @@ class CortadoHighwayAgent:
         mpc_opts.lookahead_time = config.mpc_lookahead_time
         mpc_opts.forward_direction = self.forward.copy()
         self.mpc = cortado.AckermannMpc(mpc_opts)
+        self._mpc_cruise_opts = mpc_opts   # 巡航配置，影子模式后恢复用
+        # 影子刹车配置：同一实例临时切到 reference_speed=0，speed_gain·(0−v) 为
+        # 强负 → 强刹车；横向仍追影子轨迹的车道中心线（见 act 内切换）。
+        brake_opts = cortado.AckermannMpcOptions()
+        for attr in ("dt", "horizon_steps", "wheelbase", "max_speed", "min_speed",
+                     "max_acceleration", "max_deceleration", "max_steering",
+                     "max_steering_rate", "position_gain", "speed_gain",
+                     "heading_gain", "lookahead_time"):
+            setattr(brake_opts, attr, getattr(mpc_opts, attr))
+        brake_opts.forward_direction = self.forward.copy()
+        brake_opts.reference_speed = 0.0   # 关键：刹停目标
+        self._mpc_brake_opts = brake_opts
+
+        # 控制域 CBF 安全屏障（架构 §4）。阿克曼模型，max_decel 给足让它能满刹。
+        cbf_opts = cortado.CbfOptions()
+        cbf_opts.model = cortado.DynamicsModel.ACKERMANN_KINEMATIC
+        cbf_opts.dt = config.mpc_dt
+        cbf_opts.wheelbase = WHEELBASE
+        cbf_opts.alpha_1 = config.cbf_alpha_1
+        cbf_opts.alpha_2 = config.cbf_alpha_2
+        cbf_opts.max_acceleration = ACCEL_RANGE[1]
+        cbf_opts.max_deceleration = -ACCEL_RANGE[0]
+        cbf_opts.max_steering = STEER_RANGE[1]
+        cbf_opts.max_steering_rate = config.mpc_max_steering_rate
+        self.cbf = cortado.CbfFilter(cbf_opts)
 
         self._prev_reference = None   # 上一帧规划出的参考轨迹（热启动用）
+        self._prev_walls = None       # 上一帧走廊时空墙（CBF 用）
         self._prev_target_lateral = None  # 上一帧目标车道，用于检测拓扑指令切换
         self._prev_t = None           # 上一帧的绝对时间，用于算滚动卷动量
         self._committed_lane = None   # 已承诺的变道目标车道（迟滞，防抖）
@@ -209,6 +249,13 @@ class CortadoHighwayAgent:
         带承诺/迟滞的轻量启发式：真正的变道时机由下游 GCS 时间配给涌现，但
         车道方向的选择必须稳定——一旦承诺变道到某车道，就锁定该目标直到横向
         到位，期间不再翻转，避免每个控制周期重新决策导致方向抖动失控。
+
+        选道用"逐道跳板"策略：扫描全部车道找前向最开阔的，朝它**迈一格**（相邻
+        车道作跳板），而非只在紧邻一条里挑。否则被慢车堵在某道、紧邻道也堵、但
+        隔一条有大空当时，只看紧邻会判'无更优道'而永远跟车（看不到隔一条的开阔
+        道）。跳板道需后方安全 + 朝它 plan 可行（受阻减速后更易可行），逐格挪过去
+        即完成多车道超车。哪条道、何时挪由行为层定方向，走廊穿过移动空档的时序
+        由 GCS 时间配给数学涌现（见 算法架构.md 第 1、3 节）。
         """
         cur_y = self._nearest_lane_y(ego_pos[1])
         cur_idx = self._lane_index(ego_pos[1])
@@ -223,19 +270,27 @@ class CortadoHighwayAgent:
         if front >= self.cfg.front_trigger_dist:
             return cur_y  # 当前道畅通，保持
 
-        # 当前道受阻：在相邻车道里挑净空更优且后方安全的，承诺过去。
-        candidates = [i for i in (cur_idx - 1, cur_idx + 1)
-                      if 0 <= i < len(self.cfg.lane_ys)]
-        best_idx, best_front = cur_idx, front
-        for idx in candidates:
-            ly = self.cfg.lane_ys[idx]
-            ahead = self._gap_ahead(obstacles, ego_pos, ly)
-            behind = self._gap_behind(obstacles, ego_pos, ly)
-            if behind >= self.cfg.lane_change_gap and ahead > best_front + 5.0:
-                best_idx, best_front = idx, ahead
-        if best_idx != cur_idx:
-            self._committed_lane = self.cfg.lane_ys[best_idx]
-            return self._committed_lane
+        # 当前道受阻：扫全部车道，找前向最开阔的目标道。
+        clearance = {i: self._gap_ahead(obstacles, ego_pos, self.cfg.lane_ys[i])
+                     for i in range(len(self.cfg.lane_ys))}
+        best_idx = max(clearance, key=lambda i: clearance[i])
+        if clearance[best_idx] <= front + 5.0:
+            return cur_y  # 没有明显更开阔的道，保持（跟车，交给纵向/CBF）
+
+        # 朝最优道方向迈一格：相邻道作跳板（即便它本身不优）。
+        step_idx = cur_idx + (1 if best_idx > cur_idx else -1)
+        step_y = self.cfg.lane_ys[step_idx]
+        if self._gap_behind(obstacles, ego_pos, step_y) < self.cfg.lane_change_gap:
+            return cur_y  # 跳板道后方不安全，保持
+
+        # 可行性闸：朝跳板道冷启动 + plan，可行才承诺。受阻减速后走廊更易可行；
+        # 不可行则保持当前道（让纵向/影子先减速），下一帧再试。
+        seed = self._cold_start(ego_pos, ego_speed, step_y)
+        res = self._plan(seed, obstacles, ego_pos)
+        if (str(res.status) == "SolveStatus.SUCCESS"
+                and len(res.reference.points) >= 2):
+            self._committed_lane = step_y
+            return step_y
         return cur_y
 
     # ------------------------------------------------------------------
@@ -307,39 +362,119 @@ class CortadoHighwayAgent:
         return planner.plan(ego_pred, obstacles, domain)
 
     # ------------------------------------------------------------------
-    # 5. 跟踪 → 归一化动作
+    # 5. 跟踪 → CBF 安全过滤 → 归一化动作
     # ------------------------------------------------------------------
-    def _track(self, ego_pos, ego_speed, ego_heading, reference):
+    def _mpc_nominal(self, mpc, ego_pos, ego_speed, ego_heading, reference):
+        """用给定 MPC 实例跟踪 reference，返回标称控制 (accel, steering_rate)。
+        不在此积分转向角——交给 act() 在 CBF 过滤之后统一积分，保证滤波后的
+        转向率才是真正下发、积分进状态的那个。"""
         state = self.c.MpcAckermannState()
         state.x = float(ego_pos[0])
         state.y = float(ego_pos[1])
         state.heading = float(ego_heading)
         state.speed = float(ego_speed)
         state.steering = float(self._steering)
-        result = self.mpc.solve(state, reference)
+        result = mpc.solve(state, reference)
         traj = result.trajectory
         if str(result.status) != "SolveStatus.SUCCESS" or len(traj.controls) == 0:
-            return None, result
-        accel = float(traj.controls[0].acceleration)
-        # 取积分后的下一时刻转向角（MPC 内部状态），比对转向率再积分更稳。
-        next_steer = float(traj.states[1].steering) if len(traj.states) > 1 else self._steering
-        self._steering = next_steer
+            return None
         self.debug.tracking_error = float(result.tracking_error)
-        return (accel, next_steer), result
+        c0 = traj.controls[0]
+        return float(c0.acceleration), float(c0.steering_rate)
+
+    def _shadow_reference(self, ego_pos, ego_speed):
+        """架构 §5 影子减速轨迹：沿当前所在车道中心强力刹车（绝对系，t0=0）。"""
+        o = self.c.ShadowBrakeOptions()
+        o.ego_position = np.asarray(ego_pos, dtype=float)
+        o.travel_direction = self.forward.copy()
+        o.initial_speed = float(ego_speed)
+        o.lane_center_lateral = float(self._nearest_lane_y(ego_pos[1]))
+        o.deceleration = self.cfg.shadow_decel
+        o.lateral_settle_time = self.cfg.shadow_settle_time
+        o.t0 = 0.0
+        o.horizon = self.cfg.horizon
+        o.dt = self.cfg.slice_dt
+        return self.c.shadow_brake_trajectory(o)
+
+    def _apply_cbf(self, ego_pos, ego_speed, ego_heading, accel, steering_rate,
+                   obstacles, walls):
+        """控制域 CBF 物理屏障（架构 §4）：把动态障碍当前 footprint + 走廊时空墙
+        转成控制输入域约束，对 MPC 标称控制 (accel, steering_rate) 做安全投影。
+        时间原点每帧为 0，故墙切片与 footprint 都取 t=0。"""
+        if not self.cfg.cbf_enabled:
+            return accel, steering_rate
+        # 只喂"ego 路径带"内的前方障碍：当前车道 + 正在变入的目标车道(committed)。
+        # 否则喂全部障碍时，CBF 会为邻道/远处的车持续刹车——超车到开阔道后本道
+        # 明明空了，速度却因隔壁被超车辆而回不到巡航。路径带让 settled 时只看本道
+        # (开阔→回速)，变道途中也看目标道(进窄缝刹得住→不追尾)。
+        lateral = np.array([-self.forward[1], self.forward[0]])
+        centers = [float(ego_pos @ lateral)]
+        if self._committed_lane is not None:
+            centers.append(float(self._committed_lane) * float(lateral[1]))
+        band = self.cfg.lane_width * 0.6
+        infl = np.asarray(self.cfg.cbf_inflation, dtype=float)
+        footprints = []
+        for o in obstacles:
+            p = np.asarray(o.position, dtype=float)
+            if (p - ego_pos) @ self.forward <= 0.0:
+                continue
+            q = float(p @ lateral)
+            if min(abs(q - c) for c in centers) > band:
+                continue
+            footprints.append(o.footprint_at(0.0, 0.0, infl))
+        self.cbf.set_obstacles(footprints)
+        if walls:
+            # 取覆盖当前时刻 t=0 的节点墙（无则用最早一段），展平其半空间。
+            active = next((w for w in walls if w.t_min <= 0.0 <= w.t_max), None)
+            if active is None:
+                active = min(walls, key=lambda w: w.t_min)
+            self.cbf.set_spacetime_walls(list(active.half_spaces))
+        else:
+            self.cbf.clear_spacetime_walls()
+
+        state = self.c.AckermannRobotState()
+        state.x = float(ego_pos[0]); state.y = float(ego_pos[1])
+        state.heading = float(ego_heading); state.speed = float(ego_speed)
+        state.steering = float(self._steering)
+        nominal = self.c.AckermannControl()
+        nominal.acceleration = float(accel)
+        nominal.steering_rate = float(steering_rate)
+        r = self.cbf.filter_ackermann(state, nominal, 0.0)
+        self.debug.cbf_barrier = float(r.min_barrier_value)
+        a2 = float(r.control.acceleration)
+        # 只采纳 CBF 的纵向刹车，转向交还 MPC：动态障碍 footprint 无路面拓扑概念，
+        # 给 CBF 转向权它会用打方向盘把 ego 甩出车道躲障碍（实测冲到 y=6.9、转向
+        # 抖到 ±37°）。横向安全本属拓扑走廊（单同伦类已编码该走哪条道，见记忆
+        # st-corridor-single-homotopy），CBF 限定在纵向急刹这个能加分而不与规划
+        # 打架的轴上——正好对症高速追尾。
+        self.debug.cbf_active = abs(a2 - accel) > 1e-3
+        return a2, steering_rate
 
     # ------------------------------------------------------------------
     # 主入口
     # ------------------------------------------------------------------
-    def _safe_decel_action(self, ego_speed):
-        """规划/跟踪失败时的兜底：沿当前航向匀力减速（影子减速的简化版）。"""
-        accel = -min(ACCEL_RANGE[1], 0.4 * ego_speed + 1.0)
-        return self._normalize(accel, 0.0)
+    def _gate_accel(self, accel, ego_speed):
+        """加速度速度门控：车速达巡航仍想加速时收住，压住纯追踪 lookahead 顶出
+        的系统性超速（MPC 内部 clamp 预测速度但仍下发正加速度 → 真车冲过上限）。"""
+        vmax = self.cfg.cruise_speed
+        if ego_speed >= vmax and accel > 0.0:
+            return min(accel, -2.0 * (ego_speed - vmax))
+        return accel
 
     @staticmethod
     def _normalize(accel, steering):
         a = np.clip(accel, *ACCEL_RANGE) / ACCEL_RANGE[1]
         s = np.clip(steering, *STEER_RANGE) / STEER_RANGE[1]
         return np.array([a, s], dtype=np.float32)
+
+    def _emit(self, accel, steering_rate, ego_speed):
+        """门控加速度 → 积分转向率到转向角 → 归一化成 HighwayEnv 动作。"""
+        accel = self._gate_accel(accel, ego_speed)
+        self._steering = float(np.clip(
+            self._steering + steering_rate * self.cfg.mpc_dt, *STEER_RANGE))
+        self.debug.accel = accel
+        self.debug.steering = self._steering
+        return self._normalize(accel, self._steering)
 
     def act(self, obs: np.ndarray, ego_vehicle, t: float) -> np.ndarray:
         """单步：感知 → 行为决策 → 温启动 → 时空规划 → MPC 跟踪 → 归一化动作。"""
@@ -380,21 +515,38 @@ class CortadoHighwayAgent:
                 self.debug.warm = False
             if ok:
                 self._prev_reference = result.reference
+                self._prev_walls = list(result.walls)
                 self.debug.status = "plan-ok"
                 self.debug.reference_pts = len(result.reference.points)
             else:
                 self.debug.status = f"plan-fail:{result.status}"
         self._step += 1
 
-        if self._prev_reference is None:
-            return self._safe_decel_action(ego_speed)
+        # 是否切影子兜底：本帧规划失败，或还没有任何可跟踪的参考。
+        shadow = self.debug.status.startswith("plan-fail") or self._prev_reference is None
+        self.debug.shadow = shadow
+        self.debug.cbf_active = False
 
-        ctrl, _ = self._track(ego_pos, ego_speed, ego_heading, self._prev_reference)
-        if ctrl is None:
-            self.debug.status = "track-fail"
-            return self._safe_decel_action(ego_speed)
+        if shadow:
+            # 架构 §5：无缝切沿当前车道中心强力刹车的影子轨迹，刹车配置 MPC 跟踪。
+            ref = self._shadow_reference(ego_pos, ego_speed)
+            self.mpc.set_options(self._mpc_brake_opts)
+            nominal = self._mpc_nominal(self.mpc, ego_pos, ego_speed, ego_heading, ref)
+            self.mpc.set_options(self._mpc_cruise_opts)
+            walls = None  # 影子模式不喂可能陈旧的走廊墙，仅靠 footprint 物理兜底
+        else:
+            nominal = self._mpc_nominal(self.mpc, ego_pos, ego_speed, ego_heading,
+                                        self._prev_reference)
+            walls = self._prev_walls
 
-        accel, steering = ctrl
-        self.debug.accel = accel
-        self.debug.steering = steering
-        return self._normalize(accel, steering)
+        if nominal is None:
+            # 连影子/巡航跟踪都失败：直接物理强刹（仍过 CBF 防侧向越界）。
+            self.debug.status = self.debug.status + "|track-fail"
+            accel, steering_rate = -ACCEL_RANGE[1], 0.0
+            walls = None
+        else:
+            accel, steering_rate = nominal
+
+        accel, steering_rate = self._apply_cbf(
+            ego_pos, ego_speed, ego_heading, accel, steering_rate, obstacles, walls)
+        return self._emit(accel, steering_rate, ego_speed)

@@ -97,13 +97,13 @@ def _make_env(env_id: str, show: bool):
     return gym.make(env_id, render_mode=render_mode, config=config)
 
 
-def _build_agent(cortado, env_id: str, policy_freq: float):
+def _build_agent(cortado, env_id: str, policy_freq: float, cruise_speed: float = 20.0):
     from cortado_highway_agent import AgentConfig, CortadoHighwayAgent
 
     scenario = SCENARIOS[env_id]
     cfg = AgentConfig(
         lane_ys=scenario["lane_ys"],
-        cruise_speed=20.0,
+        cruise_speed=cruise_speed,
         replan_every=1,
     )
     return CortadoHighwayAgent(cortado, cfg, forward_direction=(1.0, 0.0)), 1.0 / policy_freq
@@ -131,7 +131,7 @@ def run(args) -> int:
     cortado = load_pycortado()
     env = _make_env(args.env, args.show)
     policy_freq = SCENARIOS[args.env]["env_config"].get("policy_frequency", 5)
-    agent, dt = _build_agent(cortado, args.env, policy_freq)
+    agent, dt = _build_agent(cortado, args.env, policy_freq, args.cruise)
 
     obs, _ = env.reset(seed=args.seed)
     unwrapped = env.unwrapped
@@ -178,6 +178,7 @@ def _parse_args():
     p.add_argument("--env", choices=list(SCENARIOS), default="highway-v0")
     p.add_argument("--steps", type=int, default=200)
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--cruise", type=float, default=20.0, help="期望巡航车速 m/s")
     p.add_argument("--out", type=Path, default=None)
     p.add_argument("--show", action="store_true", help="实时窗口（需可用显示）")
     p.add_argument("--log-every", type=int, default=5)
