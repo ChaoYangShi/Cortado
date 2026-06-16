@@ -57,7 +57,12 @@ class AgentConfig:
     lane_width: float = 4.0
     cruise_speed: float = 20.0          # 期望巡航车速 m/s（见下方稳定性说明）
     horizon: float = 7.0                # 规划时域 s
-    slice_dt: float = 0.5               # 走廊时间切片步长 s
+    # 走廊时间切片步长 s。0.25 而非 0.5：参考点密度翻倍。变道收敛对参考离散
+    # 分辨率敏感——粗参考(0.5→13点/7s≈10m/点)下 MPC 纯追踪最近点的横向修正
+    # 会因相邻点斜率被"抹平"而提前消失，导致是否走完车道随种子形状非单调地
+    # 碰运气（实测 transition=2.0 卡 3.77m、2.5 却到位）；细化到 0.25 后各
+    # transition 都能稳定收敛到车道中心。
+    slice_dt: float = 0.25
     warm_start_dt: float = 0.25         # ego 预测采样步长 s
     obstacle_inflation: tuple[float, float] = (1.0, 0.5)  # 障碍膨胀半长(纵,横) m
     perception_range: float = 120.0     # 纳入规划的前向感知距离 m
@@ -66,7 +71,12 @@ class AgentConfig:
     follow_speed_gap: float = 3.0       # 前车比期望慢多少触发变道意愿 m/s
     front_trigger_dist: float = 45.0    # 触发变道的前车距离阈值 m
     lane_change_gap: float = 22.0       # 相邻车道前后所需净空 m
-    lateral_transition_time: float = 4.5  # 变道横向过渡时间 s（越长过冲越小）
+    # 变道横向过渡时间 s。2.5 而非 4.5：transition 必须与 MPC lookahead(1.0s)
+    # 同量级，否则 SmoothStep(lookahead/transition) 只走全程很小一截（4.5 时
+    # 仅 12.6%），MPC 追的"胡萝卜"横向偏移过小→横向速度被压到 ~0.74m/s，在
+    # merge 汇入段可用的 ~10s 内根本走不完变道（终点只到 y=3.78）。2.5 把峰值
+    # 横向速度抬到 ~1.2m/s（+70%）且能在 ~4.4s 内到位，过冲仍 <0.15m。
+    lateral_transition_time: float = 2.5
     replan_every: int = 1               # 每多少个决策步重规划一次
     # MPC 跟踪器参数。纯追踪式控制器追前方 lookahead 点，纵向误差恒正，故
     # position_gain 需小、speed_gain 偏大，max_speed 硬卡在巡航速度让纵向自然
