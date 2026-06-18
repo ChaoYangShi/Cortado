@@ -1,0 +1,39 @@
+[project]
+name = "cortado"
+version = "0.1.0"
+description = "Cortado 时空规划器：相对伽利略系走廊 + 图搜索 + 解耦后处理 + 安全后端"
+requires-python = ">=3.12"
+# 运行时依赖。注意：pydrake / highway-env / commonroad-io / commonroad-vehicle-models
+# 是重型/定制安装（pydrake 为编译扩展，highway-env 与 commonroad 为 editable），已存在于
+# 项目 venv（.venv-drake，--system-site-packages）。为不破坏可运行环境，uv 通过
+#   uv pip install --python .venv-drake/bin/python <pkg>
+# 把可从 PyPI 解析的依赖（下表）装进同一 venv；重型依赖保持现状。
+dependencies = [
+    "numpy>=1.26",
+    "matplotlib>=3.8",
+    "tqdm>=4.66",
+    "loguru>=0.7",
+    "pillow>=10.0",
+]
+
+[project.optional-dependencies]
+# 重型依赖记录在此以备审计；常规通过 venv 既有安装提供，不由 uv 重新解析。
+heavy = [
+    "drake>=1.53",
+    "highway-env>=1.11",
+    "commonroad-io>=2026.1",
+    "commonroad-vehicle-models>=3.0",
+    "gymnasium>=1.0",
+]
+
+[tool.uv]
+# 既有 venv 由 --system-site-packages 创建并含编译好的 pydrake/扩展，禁止 uv 重建/管理它，
+# 只用 `uv pip install --python .venv-drake/bin/python` 往里增量安装可解析依赖。
+managed = false
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["scripts"]
