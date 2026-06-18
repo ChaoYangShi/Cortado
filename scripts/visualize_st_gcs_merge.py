@@ -26,6 +26,12 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import setup_logger  # noqa: E402
+from tqdm.auto import tqdm  # noqa: E402
+
+log = setup_logger("visualize_st_gcs_merge")
+
 _REPO = Path(__file__).resolve().parents[1]
 
 
@@ -232,23 +238,24 @@ def main() -> int:
     ego, obstacles, domain = build_scene()
     result = plan(ego, obstacles, domain, t0=0.0)
     prev = result
-    for k in range(1, max(1, args.frames)):
+    for k in tqdm(range(1, max(1, args.frames)), desc="滚动重规划",
+                  dynamic_ncols=True):
         t0 = k * args.replan_dt
         obstacles = advance_obstacles(obstacles, args.replan_dt)
         anchor = np.asarray(prev.reference.points[0]) if prev is not None else EGO_START
         ego = warm_start_ego(prev, t0, anchor)
         result = plan(ego, obstacles, domain, t0=t0)
         warm = prev is not None and str(prev.status) == "SolveStatus.SUCCESS"
-        print(f"frame {k}: t0={t0:.2f}  {'热启动' if warm else '冷启动'}  "
-              f"status={result.status}  regions={len(result.corridor.regions)}")
+        log.info(f"frame {k}: t0={t0:.2f}  {'热启动' if warm else '冷启动'}  "
+                 f"status={result.status}  regions={len(result.corridor.regions)}")
         prev = result
 
-    print(f"plan status      : {result.status}")
-    print(f"corridor regions : {len(result.corridor.regions)}")
-    print(f"selected path    : {list(int(i) for i in result.path_nodes)}")
-    print(f"reference points : {len(result.reference.points)}")
+    log.info(f"plan status      : {result.status}")
+    log.info(f"corridor regions : {len(result.corridor.regions)}")
+    log.info(f"selected path    : {list(int(i) for i in result.path_nodes)}")
+    log.info(f"reference points : {len(result.reference.points)}")
     if str(result.status) != "SolveStatus.SUCCESS":
-        print("ERROR: 规划未成功，无法可视化走廊。", file=sys.stderr)
+        log.error("规划未成功，无法可视化走廊。")
         return 1
 
     meshcat = _ov.Meshcat()
@@ -257,12 +264,12 @@ def main() -> int:
     if args.animate:
         _ov.animate(meshcat, result, args.time_scale)
 
-    print(f"\nMeshcat ready  ->  {meshcat.web_url()}")
-    print("（绝对系：x/y 为地面，竖直 z 轴为时间 t*scale；蓝柱=选中走廊，"
-          "绿线=汇入参考轨迹，红柱=主路前/后车预测，暖线=汇入匝道）")
+    log.success(f"Meshcat ready  ->  {meshcat.web_url()}")
+    log.info("（绝对系：x/y 为地面，竖直 z 轴为时间 t*scale；蓝柱=选中走廊，"
+             "绿线=汇入参考轨迹，红柱=主路前/后车预测，暖线=汇入匝道）")
 
     if args.hold > 0:
-        print(f"保持服务器存活 {args.hold:.0f}s（Ctrl-C 提前退出）...")
+        log.info(f"保持服务器存活 {args.hold:.0f}s（Ctrl-C 提前退出）...")
         try:
             time.sleep(args.hold)
         except KeyboardInterrupt:

@@ -15,6 +15,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import setup_logger  # noqa: E402
+from tqdm.auto import tqdm  # noqa: E402
+
+log = setup_logger("visualize_lane_change")
+
 
 def _load_pycortado():
     repo = Path(__file__).resolve().parents[1]
@@ -107,7 +113,7 @@ def main() -> int:
     simulated = [np.array(state.position, dtype=float)]
     dt = cbf_options.dt
     steps = 180
-    for k in range(steps):
+    for k in tqdm(range(steps), desc="CBF 跟踪仿真", dynamic_ncols=True):
         t = min(k * dt, result.trajectory.time[-1])
         filtered = cbf_filter.filter_trajectory(state, result.trajectory, t)
         if filtered.status != c.SolveStatus.SUCCESS:
@@ -148,9 +154,9 @@ def main() -> int:
     out = Path(os.environ.get("CORTADO_VIS_OUT", "/tmp/cortado_lane_change.png"))
     fig.tight_layout()
     fig.savefig(out, dpi=160)
-    print(f"wrote {out}")
-    print(f"path_nodes={result.path.nodes}")
-    print(f"planned_points={len(planned)} simulated_points={len(simulated)}")
+    log.success(f"wrote {out}")
+    log.info(f"path_nodes={result.path.nodes}")
+    log.info(f"planned_points={len(planned)} simulated_points={len(simulated)}")
     return 0
 
 

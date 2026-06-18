@@ -19,6 +19,11 @@ import numpy as np
 _REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO / "scripts"))
 
+from _common import setup_logger  # noqa: E402
+from tqdm.auto import tqdm  # noqa: E402
+
+log = setup_logger("run_highway_cortado")
+
 
 def _patch_merge_reward() -> None:
     """merge-v0 的 _rewards 写死了离散动作（action in [0,2]），连续动作下会抛
@@ -119,7 +124,7 @@ def _save_gif(frames, out_path: Path, dt: float) -> None:
         out_path, save_all=True, append_images=images[1:],
         duration=duration_ms, loop=0,
     )
-    print(f"saved {len(frames)} frames -> {out_path}")
+    log.success(f"saved {len(frames)} frames -> {out_path}")
 
 
 def run(args) -> int:
@@ -139,14 +144,15 @@ def run(args) -> int:
     t = 0.0
     collided = False
 
-    for step in range(args.steps):
+    for step in tqdm(range(args.steps), desc=f"rollout {args.env}",
+                     dynamic_ncols=True):
         action = agent.act(np.asarray(obs, dtype=float), unwrapped.vehicle, t)
         obs, reward, terminated, truncated, info = env.step(action)
         t += dt
 
         d = agent.debug
         if step % args.log_every == 0:
-            print(
+            log.info(
                 f"step {step:3d} t={t:5.2f} {d.status:18s} "
                 f"lane_y={d.target_lane_y:4.1f} {'WARM' if d.warm else 'cold'} "
                 f"obs={d.n_obstacles} trkerr={d.tracking_error:6.2f} "
@@ -159,14 +165,14 @@ def run(args) -> int:
 
         if unwrapped.vehicle.crashed:
             collided = True
-            print(f"!! collision at step {step}")
+            log.warning(f"!! collision at step {step}")
             break
         if terminated or truncated:
-            print(f"episode end at step {step} (term={terminated} trunc={truncated})")
+            log.info(f"episode end at step {step} (term={terminated} trunc={truncated})")
             break
 
     env.close()
-    print(f"done: steps={step + 1} collided={collided} final_v={unwrapped.vehicle.speed:.2f}")
+    log.info(f"done: steps={step + 1} collided={collided} final_v={unwrapped.vehicle.speed:.2f}")
 
     if not args.show and frames:
         _save_gif(frames, args.out, dt)

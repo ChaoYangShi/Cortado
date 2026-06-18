@@ -30,6 +30,12 @@ from matplotlib.animation import FuncAnimation
 from matplotlib.patches import Polygon as MplPolygon
 from matplotlib.patches import Rectangle
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import setup_logger  # noqa: E402
+from tqdm.auto import tqdm  # noqa: E402
+
+log = setup_logger("visualize_construction_detour")
+
 
 # --- Road / 3-lane geometry ---
 ROAD_X_MIN = 0.0
@@ -415,15 +421,17 @@ def _save_animation(c, args):
 
     animation = FuncAnimation(fig, update, frames=args.frames, interval=args.dt * 1000, blit=False)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    animation.save(args.out, writer="pillow", fps=max(1, round(1.0 / args.dt)))
-    print(f"wrote {args.out}")
-    print(f"final_position={np.asarray(sim.state.position, dtype=float).round(3).tolist()}")
-    print(f"goal_distance={float(np.linalg.norm(np.asarray(sim.state.position, dtype=float) - EGO_GOAL)):.3f}")
+    with tqdm(total=args.frames, desc="渲染动画", dynamic_ncols=True) as bar:
+        animation.save(args.out, writer="pillow", fps=max(1, round(1.0 / args.dt)),
+                       progress_callback=lambda i, total: bar.update(1))
+    log.success(f"wrote {args.out}")
+    log.info(f"final_position={np.asarray(sim.state.position, dtype=float).round(3).tolist()}")
+    log.info(f"goal_distance={float(np.linalg.norm(np.asarray(sim.state.position, dtype=float) - EGO_GOAL)):.3f}")
 
 
 def _save_snapshot(c, args):
     sim = ConstructionDetourSimulation(c, dt=args.dt, replan_every=args.replan_every)
-    for frame in range(args.frames):
+    for frame in tqdm(range(args.frames), desc="推进仿真", dynamic_ncols=True):
         sim.step(frame)
         if sim.done():
             break
@@ -432,9 +440,9 @@ def _save_snapshot(c, args):
     args.out.parent.mkdir(parents=True, exist_ok=True)
     fig.tight_layout()
     fig.savefig(args.out, dpi=170)
-    print(f"wrote {args.out}")
-    print(f"final_position={np.asarray(sim.state.position, dtype=float).round(3).tolist()}")
-    print(f"goal_distance={float(np.linalg.norm(np.asarray(sim.state.position, dtype=float) - EGO_GOAL)):.3f}")
+    log.success(f"wrote {args.out}")
+    log.info(f"final_position={np.asarray(sim.state.position, dtype=float).round(3).tolist()}")
+    log.info(f"goal_distance={float(np.linalg.norm(np.asarray(sim.state.position, dtype=float) - EGO_GOAL)):.3f}")
 
 
 def _parse_args():
